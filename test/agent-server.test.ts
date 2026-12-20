@@ -154,10 +154,16 @@ describe('call_tool — allowlist enforcement', () => {
       _meta: { progressToken: 'progress-1' },
     });
 
-    expect(registry.call).toHaveBeenCalledWith('github/create_pr', { repo: 'test' }, 'agent1', {
-      mcpRequestMeta: { progressToken: 'progress-1' },
-      downstreamSessionId: 'session-agent-1',
-    });
+    expect(registry.call).toHaveBeenCalledWith(
+      'github/create_pr',
+      { repo: 'test' },
+      'agent1',
+      {
+        mcpRequestMeta: { progressToken: 'progress-1' },
+        downstreamSessionId: 'session-agent-1',
+      },
+      expect.any(AbortSignal)
+    );
   });
 
   it.each([
