@@ -274,6 +274,7 @@ export function hitlGateMiddleware(): Middleware {
         args: serializeAuditArgs(ctx.args, ctx.meta),
         result: 'error',
         error,
+        hitl_code: ticket.id,
       });
       return errorResponse(`${error}. Nothing was executed.`);
     }

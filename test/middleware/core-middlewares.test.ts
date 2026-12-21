@@ -236,12 +236,14 @@ describe('hitlGateMiddleware', () => {
     expect(next).not.toHaveBeenCalled();
     expect(callResult).toMatchObject({ isError: true });
     expect(text).toBe(message);
-    expect(auditLogger.log).toHaveBeenCalledOnce();
-    expect(auditLogger.log).toHaveBeenCalledWith({
+    // The pending row first, then the outcome, both with the ticket id.
+    expect(auditLogger.log).toHaveBeenCalledTimes(2);
+    expect(auditLogger.log).toHaveBeenLastCalledWith({
       agent_id: 'agent1',
       request_id: 'test',
       tool: 'github/create_pr',
       args: JSON.stringify({ repo: 'test' }),
+      hitl_code: expect.any(String),
       ...(audited as object),
     });
   });
