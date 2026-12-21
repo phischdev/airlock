@@ -85,9 +85,12 @@ export function parseOperatorGrantInput(raw: unknown): {
   scope?: GrantScope;
   durationMs?: number;
   maxUses?: number;
+  effect?: 'deny';
   error?: string;
 } {
   if (!isRecord(raw)) return { error: 'body must be an object' };
+  // `effect: "deny"` creates a block instead of an allow.
+  if (raw.effect !== undefined && raw.effect !== 'deny') return { error: 'effect must be deny' };
   const agentId = field(raw, 'agent', 'agentId');
   if (typeof agentId !== 'string' || !agentId) return { error: 'agent is required' };
   const scopeRaw = raw.scope;
@@ -129,13 +132,15 @@ export function parseOperatorGrantInput(raw: unknown): {
     scope,
     ...(durationMs ? { durationMs } : {}),
     ...(maxUses !== undefined ? { maxUses } : {}),
+    ...(raw.effect === 'deny' ? { effect: 'deny' as const } : {}),
   };
 }
 
 export function serializeGrant(grant: Grant): Record<string, unknown> {
   return {
     id: grant.id,
-    agentId: grant.agentId,
+    // A rule names its agents in `who` instead.
+    ...(grant.who ? { who: grant.who } : { agentId: grant.agentId }),
     scope: grant.scope,
     source: grant.source,
     ...(grant.label ? { label: grant.label } : {}),
@@ -144,6 +149,7 @@ export function serializeGrant(grant: Grant): Record<string, unknown> {
     createdAt: grant.createdAt,
     ...(grant.expiresAt ? { expiresAt: grant.expiresAt } : {}),
     ...(grant.usesRemaining !== undefined ? { usesRemaining: grant.usesRemaining } : {}),
+    ...(grant.effect ? { effect: grant.effect } : {}),
   };
 }
 
@@ -254,6 +260,7 @@ export function registerGrantRoutes(
         scope: parsed.scope,
         ...(parsed.durationMs ? { durationMs: parsed.durationMs } : {}),
         ...(parsed.maxUses ? { maxUses: parsed.maxUses } : {}),
+        ...(parsed.effect ? { effect: parsed.effect } : {}),
       });
       return { ok: true, grant: serializeGrant(grant) };
     } catch (err) {

@@ -4,7 +4,7 @@ import type { AirlockCallContext } from '../../airlock/context.js';
 import type { SandboxDisplayInfo } from '../../sandbox/index.js';
 import type { Middleware, ToolCallContext, ToolCallResponse } from '../types.js';
 import { serializeAuditArgs } from '../audit-args.js';
-import { fingerprintCall, type ApprovalSubject } from '../../hitl/grants.js';
+import { fingerprintCall, type ApprovalSubject, type Grant } from '../../hitl/grants.js';
 import {
   fingerprintCallWithUploads,
   type UploadFingerprintBinding,
@@ -34,6 +34,16 @@ function errorResponse(message: string): ToolCallResponse {
     result: { content: [{ type: 'text', text: message }], isError: true },
     text: message,
   };
+}
+
+/** What the agent is told when a block covers its call. */
+const NEVER_MS = 365 * 24 * 60 * 60_000;
+function blockMessage(grant: Grant): string {
+  const until = grant.expiresAt ? Date.parse(grant.expiresAt) : Number.POSITIVE_INFINITY;
+  if (until - Date.now() > NEVER_MS) {
+    return 'Blocked by the operator: this call is not allowed in these circumstances. Do not retry or ask again.';
+  }
+  return `Blocked by the operator until ${grant.expiresAt}. Do not retry or ask again before then.`;
 }
 
 /** What the grant store and approval UIs need to know about this call. */
@@ -117,12 +127,29 @@ export async function waitForDecision(ctx: ToolCallContext, ticket: HitlTicket) 
 
 export function hitlGateMiddleware(): Middleware {
   return async (ctx, next) => {
-    if (!ctx.meta.needsApproval && (!ctx.meta.policyAsk || ctx.reviewTarget)) return next();
+    const asks = Boolean(ctx.meta.needsApproval || (ctx.meta.policyAsk && !ctx.reviewTarget));
+    // A block also stops tools the config allows without asking.
+    if (!asks && !ctx.deps.hitlEngine?.hasBlocks?.()) return next();
 
     const { hitlEngine, hitlBatcher, auditLogger } = ctx.deps;
     const sandboxInfo = ctx.meta.sandbox_info as SandboxDisplayInfo | undefined;
     const airlockContext = ctx.meta.airlockContext as AirlockCallContext | undefined;
     const subject = approvalSubjectFor(ctx);
+
+    // A block always wins, also over a narrower allow.
+    const block = hitlEngine.findDenyGrant?.(subject);
+    if (block) {
+      auditLogger.log({
+        agent_id: ctx.agentId,
+        request_id: ctx.callId,
+        tool: ctx.toolName,
+        args: serializeAuditArgs(ctx.args, ctx.meta),
+        result: 'hitl_denied',
+        hitl_code: `rule:${block.id}`,
+      });
+      return errorResponse(blockMessage(block));
+    }
+    if (!asks) return next();
 
     const grant = hitlEngine.consumeGrant(subject);
     if (grant) {
@@ -133,6 +160,7 @@ export function hitlGateMiddleware(): Middleware {
         tool: ctx.toolName,
         args: serializeAuditArgs(ctx.args, ctx.meta),
         result: 'hitl_granted',
+        hitl_code: `rule:${grant.id}`,
       });
       return next();
     }
@@ -173,17 +201,20 @@ export function hitlGateMiddleware(): Middleware {
     const notification = hitlEngine.buildNotification(ticket.id);
     if (notification) hitlBatcher.add(notification);
 
+    // In both modes, and with the ticket id instead of the approval code, so an
+    // approval UI can match its decisions to calls exactly.
+    auditLogger.log({
+      agent_id: ctx.agentId,
+      request_id: ctx.callId,
+      tool: ctx.toolName,
+      args: serializeAuditArgs(ctx.args, ctx.meta),
+      result: 'hitl_pending',
+      hitl_code: ticket.id,
+    });
+
     if (mode === 'async') {
       // The approval outlives this call: on approval the engine leaves a single-use grant that the
       // agent's retry consumes, so neither a client timeout nor a reconnect loses the decision.
-      auditLogger.log({
-        agent_id: ctx.agentId,
-        request_id: ctx.callId,
-        tool: ctx.toolName,
-        args: serializeAuditArgs(ctx.args, ctx.meta),
-        result: 'hitl_pending',
-        hitl_code: ticket.code,
-      });
       return pendingResponse(ctx.toolName, ticket);
     }
 
@@ -195,6 +226,7 @@ export function hitlGateMiddleware(): Middleware {
         tool: ctx.toolName,
         args: serializeAuditArgs(ctx.args, ctx.meta),
         result: 'hitl_disconnected',
+        hitl_code: ticket.id,
       });
       throw new ProtocolError(
         ProtocolErrorCode.InvalidRequest,
@@ -209,9 +241,16 @@ export function hitlGateMiddleware(): Middleware {
         tool: ctx.toolName,
         args: serializeAuditArgs(ctx.args, ctx.meta),
         result: result === 'cancelled' ? 'hitl_cancelled' : 'hitl_denied',
+        hitl_code: ticket.id,
       });
+      // If the operator left a block with the denial, say how long it holds.
+      const block = result === 'cancelled' ? undefined : hitlEngine.findDenyGrant?.(subject);
       return errorResponse(
-        result === 'cancelled' ? 'Approval request was cancelled.' : 'Request denied by operator'
+        result === 'cancelled'
+          ? 'Approval request was cancelled.'
+          : block
+            ? blockMessage(block)
+            : 'Request denied by operator'
       );
     }
     if (result === 'timeout') {
@@ -221,6 +260,7 @@ export function hitlGateMiddleware(): Middleware {
         tool: ctx.toolName,
         args: serializeAuditArgs(ctx.args, ctx.meta),
         result: 'hitl_timeout',
+        hitl_code: ticket.id,
       });
       return errorResponse('Approval timed out. Re-request when operator is available.');
     }

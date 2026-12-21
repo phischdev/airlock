@@ -13,6 +13,7 @@ import {
   type GrantScope,
   type GrantSpec,
 } from './grants.js';
+import { RULE_AGENT_ID, RuleError, type RuleInput } from './rules.js';
 import { childLogger } from '../util/logger.js';
 
 const log = childLogger('hitl-engine');
@@ -431,6 +432,7 @@ export class HitlEngine implements ApprovalApi {
     escalated?: boolean;
     escalationReason?: string;
     session?: string;
+    sessionId?: string;
     plan?: PlanEntry[];
     batchId?: string;
     batchCode?: string;
@@ -455,6 +457,8 @@ export class HitlEngine implements ApprovalApi {
           ? { tier: r.subject.tier, provider: r.subject.provider, escalated: r.subject.escalated }
           : {}),
         ...(r.subject?.sessionLabel ? { session: r.subject.sessionLabel } : {}),
+        // What a session node of a rule has to name.
+        ...(r.subject?.sessionId ? { sessionId: r.subject.sessionId } : {}),
         ...(r.escalationReason ? { escalationReason: r.escalationReason } : {}),
         ...(r.plan ? { plan: r.plan } : {}),
         ...(batch ? { batchId: batch.id, batchCode: batch.code } : {}),
@@ -489,13 +493,137 @@ export class HitlEngine implements ApprovalApi {
     return this.grants.consume(subject);
   }
 
+  /** A block covering this call. It wins over every allow, however narrow. */
+  findDenyGrant(subject: ApprovalSubject): Grant | undefined {
+    return this.grants.findDeny(subject);
+  }
+
+  /**
+   * Deny a pending call and leave a block with the given scope (e.g. this tool in this
+   * session for 15 minutes, or a profile for good). Other pending calls it covers are denied too.
+   */
+  denyWithGrant(
+    id: string,
+    spec: GrantSpec,
+    reason?: string
+  ): { denied: string[]; grant: Grant } | undefined {
+    const req = this.pending.get(id);
+    if (!req) return undefined;
+    if (spec.maxUses !== undefined) throw new GrantSpecError('A block has no use limit');
+    if (spec.sessionOnly && !req.subject?.sessionId) {
+      throw new GrantSpecError('This request has no session to bind a session-only block to');
+    }
+    const scope = this.scopeFromSpec(req, spec, true);
+    const durationMs = this.clampDuration(spec.durationMs);
+    const grant = this.grants.create({
+      agentId: req.agentId,
+      ...(spec.sessionOnly ? { sessionId: req.subject!.sessionId } : {}),
+      scope,
+      source: 'approval',
+      approvalId: req.id,
+      label: `deny ${describeScope(scope)} for ${formatDuration(durationMs)}`,
+      expiresAt: new Date(Date.now() + durationMs).toISOString(),
+      effect: 'deny',
+    });
+    this.denyRequest(req, reason);
+    return { denied: [req.id, ...this.sweepPendingDeny(grant, reason)], grant };
+  }
+
+  /** Deny every pending call a new block covers. */
+  private sweepPendingDeny(grant: Grant, reason?: string): string[] {
+    const denied: string[] = [];
+    for (const other of [...this.pending.values()]) {
+      if (other.kind !== 'call' || !other.subject) continue;
+      if (!this.grants.covers(grant, other.subject, true)) continue;
+      this.denyRequest(other, reason);
+      denied.push(other.id);
+    }
+    return denied;
+  }
+
+  /** Whether any block is active. */
+  hasBlocks(): boolean {
+    return this.grants.hasBlocks();
+  }
+
+  /**
+   * Put a rule in force, optionally ending an older grant in the same transaction and
+   * deciding the request it was made from. Everything is checked first; there is no await in here,
+   * so no call can see the old rule gone and the new one missing.
+   */
+  applyRule(input: RuleInput): { rule: Grant; approved: string[]; denied: string[] } {
+    const deny = input.effect === 'deny';
+    if (input.durationMs > this.opts.maxGrantDurationMs) {
+      throw new RuleError(400, 'duration_ms is longer than this gateway allows', 'duration_ms');
+    }
+    input.who.forEach((node, i) => {
+      if (node.kind === 'session' && !this.knowsSession(node.agent, node.session)) {
+        throw new RuleError(400, 'unknown session', 'who', i);
+      }
+    });
+    const req = input.request === undefined ? undefined : this.pending.get(input.request);
+    if (input.request !== undefined && (req?.kind !== 'call' || !req.subject)) {
+      throw new RuleError(404, 'request is no longer open', 'request');
+    }
+    const scope: GrantScope = { kind: 'any', any: input.what };
+    const rule = this.grants.build({
+      agentId: RULE_AGENT_ID,
+      who: input.who,
+      scope,
+      source: req ? 'approval' : 'operator',
+      ...(req ? { approvalId: req.id } : {}),
+      label:
+        input.label ??
+        `${deny ? 'deny ' : ''}${describeScope(scope)} for ${formatDuration(input.durationMs)}`,
+      expiresAt: new Date(Date.now() + input.durationMs).toISOString(),
+      ...(deny ? { effect: 'deny' as const } : {}),
+    });
+    // The operator saw this exact call, so `escalated` does not stand in the way here.
+    if (req?.subject && !this.grants.covers(rule, req.subject, true)) {
+      throw new RuleError(400, 'the rule does not cover the request', 'request');
+    }
+    if (!this.grants.add(rule, input.replaces)) {
+      throw new RuleError(409, 'the rule to replace is no longer active', 'replaces');
+    }
+    if (deny) {
+      // Covers the request itself as well.
+      return { rule, approved: [], denied: this.sweepPendingDeny(rule) };
+    }
+    if (req) {
+      if (req.ticket) {
+        req.ticket.grantMeta = { grantId: rule.id, expiresAt: rule.expiresAt, hasUseCap: false };
+      }
+      this.approveRequest(req);
+    }
+    return { rule, approved: [...(req ? [req.id] : []), ...this.sweepPending(rule)], denied: [] };
+  }
+
+  /** Session ids are the gateway's own; only ones an operator can have seen here are accepted. */
+  private knowsSession(agentId: string, sessionId: string): boolean {
+    for (const req of this.pending.values()) {
+      if (req.agentId === agentId && req.subject?.sessionId === sessionId) return true;
+    }
+    return this.grants
+      .list(agentId)
+      .some(
+        (g) =>
+          g.sessionId === sessionId ||
+          g.who?.some((n) => n.kind === 'session' && n.agent === agentId && n.session === sessionId)
+      );
+  }
+
   /** Create a grant directly (operator pre-approval, not tied to a request). */
   createOperatorGrant(params: {
     agentId: string;
     scope: GrantScope;
     durationMs?: number;
     maxUses?: number;
+    /** `deny` creates a block instead of an allow. */
+    effect?: 'deny';
   }): Grant {
+    if (params.effect === 'deny' && params.maxUses !== undefined) {
+      throw new GrantSpecError('A block has no use limit');
+    }
     if (params.scope.kind === 'call') {
       throw new GrantSpecError('call grants are created by plans and async approvals only');
     }
@@ -507,11 +635,13 @@ export class HitlEngine implements ApprovalApi {
       agentId: params.agentId,
       scope: params.scope,
       source: 'operator',
-      label: `${describeScope(params.scope)} for ${formatDuration(durationMs)}`,
+      label: `${params.effect === 'deny' ? 'deny ' : ''}${describeScope(params.scope)} for ${formatDuration(durationMs)}`,
       expiresAt: new Date(Date.now() + durationMs).toISOString(),
       ...(params.maxUses !== undefined ? { usesRemaining: params.maxUses } : {}),
+      ...(params.effect === 'deny' ? { effect: 'deny' as const } : {}),
     });
-    this.sweepPending(grant);
+    if (params.effect === 'deny') this.sweepPendingDeny(grant);
+    else this.sweepPending(grant);
     return grant;
   }
 
@@ -684,6 +814,8 @@ export class HitlEngine implements ApprovalApi {
     for (const other of [...this.pending.values()]) {
       if (other.kind !== 'call' || !other.subject) continue;
       if (!this.grants.covers(grant, other.subject)) continue;
+      // A block wins here too (a config reload can widen one over an open request).
+      if (this.grants.findDeny(other.subject)) continue;
       // Every auto-approval spends a use, so maxUses holds. (An async request then also gets its
       // own single-use call grant, which its retry consumes first.)
       if (!this.grants.consume(other.subject, only)) break;
@@ -703,12 +835,12 @@ export class HitlEngine implements ApprovalApi {
     return approved;
   }
 
-  private scopeFromSpec(req: PendingRequest, spec: GrantSpec): GrantScope {
+  private scopeFromSpec(req: PendingRequest, spec: GrantSpec, forDeny = false): GrantScope {
     const subject = req.subject;
     if (!subject || req.kind !== 'call') {
       throw new GrantSpecError('Only tool-call approvals can be turned into a grant');
     }
-    if (subject.escalated) {
+    if (subject.escalated && !forDeny) {
       throw new GrantSpecError(
         'This call was flagged for review by a security check; it cannot be widened into a grant'
       );
