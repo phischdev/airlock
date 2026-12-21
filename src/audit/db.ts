@@ -346,6 +346,18 @@ export class AuditDb {
     this.stmts.revokeGrant.run({ id, revoked_at: new Date().toISOString() });
   }
 
+  /** End one grant and start another, or change nothing if the first is not active. */
+  replaceGrant(id: string, entry: ApprovalGrantEntry): boolean {
+    return this.db.transaction(() => {
+      const row = this.getGrantById(id);
+      const now = new Date().toISOString();
+      if (!row || row.revoked_at || (row.expires_at && row.expires_at <= now)) return false;
+      this.stmts.revokeGrant.run({ id, revoked_at: now });
+      this.stmts.insertGrant.run(entry);
+      return true;
+    })();
+  }
+
   getActiveGrants(): ApprovalGrantEntry[] {
     return this.stmts.getActiveGrants.all(new Date().toISOString()) as ApprovalGrantEntry[];
   }

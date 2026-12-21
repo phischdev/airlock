@@ -133,7 +133,8 @@ export function parseOperatorGrantInput(raw: unknown): {
 export function serializeGrant(grant: Grant): Record<string, unknown> {
   return {
     id: grant.id,
-    agentId: grant.agentId,
+    // A rule names its agents in `who` instead.
+    ...(grant.who ? { who: grant.who } : { agentId: grant.agentId }),
     scope: grant.scope,
     source: grant.source,
     ...(grant.label ? { label: grant.label } : {}),

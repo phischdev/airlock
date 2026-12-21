@@ -13,6 +13,7 @@ import { EventService } from './events/service.js';
 import { HitlEngine } from './hitl/engine.js';
 import { HitlBatcher } from './hitl/batcher.js';
 import { createGrantStore, engineOptionsFromConfig, wireBatcher } from './hitl/runtime.js';
+import { registerRuleRoutes, ruleCatalog } from './hitl/rule-api.js';
 import { AuditLogger } from './audit/logger.js';
 import { hitlApiPlugin } from './hitl/api.js';
 import { auditApiPlugin } from './audit/api.js';
@@ -369,6 +370,16 @@ export class Gateway {
       adminApp.get('/admin/tools', (_request, reply) => {
         return reply.send({ tools: this.registry.getAllTools(), errors: [] });
       });
+      // Rules only here, not on the mobile API.
+      registerRuleRoutes(
+        adminApp,
+        () => this.hitlEngine,
+        () =>
+          ruleCatalog(
+            this.config,
+            this.registry.getAllTools().map((tool) => tool.name)
+          )
+      );
       adminApp.get('/activity', (_request, reply) => {
         return reply.send({ events: this.activityStream.recent() });
       });

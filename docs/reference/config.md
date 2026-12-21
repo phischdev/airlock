@@ -447,6 +447,7 @@ agents:
   claude-code:
     extends: [readonly, developer] # Inherit from profiles
     inherit_default: true # Inherit the top-level default_profile (default: true)
+    groups: [coding] # Groups an approval rule can name (POST /hitl/rules)
     allow:
       - github/*
     ask:

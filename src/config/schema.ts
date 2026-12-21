@@ -842,6 +842,9 @@ export const AgentConfig = z
       )
       .optional(),
     extends: z.array(z.string()).default([]),
+    // Groups an approval rule can name instead of single agents. Membership is only
+    // what is listed here; an agent's name never puts it in a group.
+    groups: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]*$/)).optional(),
     // Opt out of the top-level `default_profile` (which every agent otherwise inherits).
     // Set false for a locked-down agent that must get nothing implicitly. No effect when
     // `default_profile` is unset.

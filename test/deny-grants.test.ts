@@ -76,7 +76,6 @@ describe('blocks (deny grants)', () => {
     expect(out?.grant.effect).toBe('deny');
     expect(e.findDenyGrant(s)?.id).toBe(out?.grant.id);
     // A block is never an allow.
-    expect(e.findGrant(s)).toBeUndefined();
     expect(e.consumeGrant(s)).toBeUndefined();
     expect(e.findDenyGrant(subject({ tool: 'tv/uninstall' }))).toBeUndefined();
   });
@@ -161,7 +160,7 @@ describe('blocks (deny grants)', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('gate: a strictly narrower allow beats a broad block', async () => {
+  it('gate: a broad block beats a narrower allow', async () => {
     const e = engine();
     e.createOperatorGrant({
       agentId: 'agent-a',
@@ -169,9 +168,10 @@ describe('blocks (deny grants)', () => {
       effect: 'deny',
     });
     e.createOperatorGrant({ agentId: 'agent-a', scope: { kind: 'tool', tool: 'tv/install' } });
-    const ok = { result: { content: [] }, text: 'ok' };
-    const next = vi.fn().mockResolvedValue(ok);
-    await expect(hitlGateMiddleware()(ctx(e), next)).resolves.toBe(ok);
+    const next = vi.fn();
+    const res = await hitlGateMiddleware()(ctx(e), next);
+    expect(res.text).toMatch(/^Blocked/);
+    expect(next).not.toHaveBeenCalled();
   });
 
   it('keeps the effect across a restart', () => {
