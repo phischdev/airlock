@@ -60,6 +60,31 @@ export interface Grant {
   expiresAt?: string;
   /** Remaining uses; undefined = unlimited until expiry. */
   usesRemaining?: number;
+  /**
+   * `deny` turns the grant into a block with the same scope, session and expiry rules:
+   * covered calls are refused at once instead of asking. Never consumed, never auto-approves.
+   */
+  effect?: 'deny';
+}
+
+/** How narrow a grant is, for deny-vs-allow precedence (higher = narrower). */
+const KIND_RANK: Record<GrantScope['kind'], number> = {
+  call: 4,
+  tool: 3,
+  profile: 2,
+  tier: 1,
+  provider: 1,
+};
+
+/**
+ * True when grant `a` is strictly narrower than `b`: session-bound beats agent-wide,
+ * then call > tool > profile > tier/provider. Equal rank is not narrower, so a block wins ties.
+ */
+export function narrowerThan(a: Grant, b: Grant): boolean {
+  const sa = a.sessionId ? 1 : 0;
+  const sb = b.sessionId ? 1 : 0;
+  if (sa !== sb) return sa > sb;
+  return KIND_RANK[a.scope.kind] > KIND_RANK[b.scope.kind];
 }
 
 /** Everything the gate knows about a call that needs approval. */
@@ -167,7 +192,7 @@ export class GrantStore {
     for (const row of rows) {
       if (this.grants.has(row.id)) continue;
       try {
-        const scope = JSON.parse(row.scope) as GrantScope;
+        const { scope, deny } = readScope(row.scope);
         this.grants.set(row.id, {
           id: row.id,
           agentId: row.agent_id,
@@ -179,6 +204,7 @@ export class GrantStore {
           createdAt: row.created_at,
           ...(row.expires_at ? { expiresAt: row.expires_at } : {}),
           ...(row.uses_remaining !== null ? { usesRemaining: row.uses_remaining } : {}),
+          ...(deny ? { effect: 'deny' as const } : {}),
         });
       } catch (err) {
         log.warn({ err, id: row.id }, 'Skipping unreadable persisted grant');
@@ -198,7 +224,7 @@ export class GrantStore {
       id: grant.id,
       agent_id: grant.agentId,
       session_id: grant.sessionId ?? null,
-      scope: JSON.stringify(grant.scope),
+      scope: storedScope(grant),
       source: grant.source,
       approval_id: grant.approvalId ?? null,
       label: grant.label ?? null,
@@ -253,8 +279,21 @@ export class GrantStore {
     let best: Grant | undefined;
     for (const grant of this.grants.values()) {
       if (onlyIds && !onlyIds.has(grant.id)) continue;
+      if (grant.effect === 'deny') continue;
       if (!this.covers(grant, subject)) continue;
       if (!best || SCOPE_PRIORITY[grant.scope.kind] < SCOPE_PRIORITY[best.scope.kind]) best = grant;
+    }
+    return best;
+  }
+
+  /** The narrowest active block covering a subject (escalated calls included). */
+  findDeny(subject: ApprovalSubject): Grant | undefined {
+    this.prune();
+    let best: Grant | undefined;
+    for (const grant of this.grants.values()) {
+      if (grant.effect !== 'deny') continue;
+      if (!this.covers(grant, subject, true)) continue;
+      if (!best || narrowerThan(grant, best)) best = grant;
     }
     return best;
   }
@@ -310,7 +349,7 @@ export class GrantStore {
     return true;
   }
 
-  covers(grant: Grant, subject: ApprovalSubject): boolean {
+  covers(grant: Grant, subject: ApprovalSubject, forDeny = false): boolean {
     if (!this.isActive(grant)) return false;
     if (grant.agentId !== subject.agentId) return false;
     if (grant.sessionId && grant.sessionId !== subject.sessionId) return false;
@@ -320,7 +359,8 @@ export class GrantStore {
       if (subject.detectorEscalated && grant.source === 'plan') return false;
       return scope.tool === subject.tool && scope.fingerprint === subject.fingerprint;
     }
-    if (subject.escalated) return false;
+    // A block may cover escalated calls; only an allow must not widen past a check.
+    if (subject.escalated && !forDeny) return false;
     // Event subscriptions (`event:<provider>/<name>`) must never be implicitly authorized by
     // tool-level provider, tier, or profile grants — only an exact `call` or exact `tool` grant
     // scoped to `event:<name>` may cover them.
@@ -352,6 +392,25 @@ export class GrantStore {
       if (!this.isActive(grant)) this.grants.delete(id);
     }
   }
+}
+
+/**
+ * How a block is stored: its scope sits inside a scope of a kind of its own. A build that does not
+ * know blocks matches no call with that kind, so after a downgrade a block is not an allow.
+ */
+const BLOCK_SCOPE_KIND = 'deny';
+
+function storedScope(grant: Grant): string {
+  const { scope } = grant;
+  return JSON.stringify(grant.effect === 'deny' ? { kind: BLOCK_SCOPE_KIND, scope } : scope);
+}
+
+function readScope(json: string): { scope: GrantScope; deny: boolean } {
+  const stored = JSON.parse(json) as GrantScope | { kind: 'deny'; scope: GrantScope };
+  if (stored.kind === BLOCK_SCOPE_KIND) return { scope: stored.scope, deny: true };
+  // The older form, which a process of an older build on the same database may still write.
+  const { effect, ...scope } = stored as GrantScope & { effect?: string };
+  return { scope: scope as GrantScope, deny: effect === 'deny' };
 }
 
 export function describeScope(scope: GrantScope): string {

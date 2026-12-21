@@ -39,7 +39,7 @@ export interface ApprovalGrantEntry {
   id: string;
   agent_id: string;
   session_id: string | null;
-  scope: string; // JSON-encoded GrantScope
+  scope: string; // JSON-encoded GrantScope, inside { kind: 'deny', scope } for a block
   source: string;
   approval_id: string | null;
   label: string | null;
@@ -174,6 +174,13 @@ export class AuditDb {
     if (!hitlCols.has('meta')) {
       this.db.exec('ALTER TABLE hitl_queue ADD COLUMN meta TEXT');
     }
+    // Blocks were once stored as an allow's scope plus `effect`, which a build that does not know
+    // blocks reads as the allow. See BLOCK_SCOPE_KIND in hitl/grants.ts for the form used now.
+    this.db.exec(`
+      UPDATE approval_grants
+      SET scope = json_object('kind', 'deny', 'scope', json_remove(scope, '$.effect'))
+      WHERE CASE WHEN json_valid(scope) THEN json_extract(scope, '$.effect') END = 'deny'
+    `);
     // `code` is UNIQUE, which already indexes it; older databases also carried a duplicate index.
     this.db.exec('DROP INDEX IF EXISTS idx_hitl_code');
   }
