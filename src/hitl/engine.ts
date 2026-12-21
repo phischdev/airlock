@@ -487,13 +487,71 @@ export class HitlEngine implements ApprovalApi {
     return this.grants.consume(subject);
   }
 
+  /** Best allow grant covering this call, without consuming it. */
+  findGrant(subject: ApprovalSubject): Grant | undefined {
+    return this.grants.find(subject);
+  }
+
+  /** Narrowest block covering this call. */
+  findDenyGrant(subject: ApprovalSubject): Grant | undefined {
+    return this.grants.findDeny(subject);
+  }
+
+  /**
+   * Deny a pending call and leave a block with the given scope (e.g. this tool in this
+   * session for 15 minutes, or a profile for good). Other pending calls it covers are denied too.
+   */
+  denyWithGrant(
+    id: string,
+    spec: GrantSpec,
+    reason?: string
+  ): { denied: string[]; grant: Grant } | undefined {
+    const req = this.pending.get(id);
+    if (!req) return undefined;
+    if (spec.maxUses !== undefined) throw new GrantSpecError('A block has no use limit');
+    if (spec.sessionOnly && !req.subject?.sessionId) {
+      throw new GrantSpecError('This request has no session to bind a session-only block to');
+    }
+    const scope = this.scopeFromSpec(req, spec, true);
+    const durationMs = this.clampDuration(spec.durationMs);
+    const grant = this.grants.create({
+      agentId: req.agentId,
+      ...(spec.sessionOnly ? { sessionId: req.subject!.sessionId } : {}),
+      scope,
+      source: 'approval',
+      approvalId: req.id,
+      label: `deny ${describeScope(scope)} for ${formatDuration(durationMs)}`,
+      expiresAt: new Date(Date.now() + durationMs).toISOString(),
+      effect: 'deny',
+    });
+    this.denyRequest(req, reason);
+    return { denied: [req.id, ...this.sweepPendingDeny(grant, reason)], grant };
+  }
+
+  /** Deny every pending call a new block covers. */
+  private sweepPendingDeny(grant: Grant, reason?: string): string[] {
+    const denied: string[] = [];
+    for (const other of [...this.pending.values()]) {
+      if (other.kind !== 'call' || !other.subject) continue;
+      if (!this.grants.covers(grant, other.subject, true)) continue;
+      this.denyRequest(other, reason);
+      denied.push(other.id);
+    }
+    return denied;
+  }
+
   /** Create a grant directly (operator pre-approval, not tied to a request). */
   createOperatorGrant(params: {
     agentId: string;
     scope: GrantScope;
     durationMs?: number;
     maxUses?: number;
+    /** `deny` creates a block instead of an allow. */
+    effect?: 'deny';
   }): Grant {
+    if (params.effect === 'deny' && params.maxUses !== undefined) {
+      throw new GrantSpecError('A block has no use limit');
+    }
     if (params.scope.kind === 'call') {
       throw new GrantSpecError('call grants are created by plans and async approvals only');
     }
@@ -505,11 +563,13 @@ export class HitlEngine implements ApprovalApi {
       agentId: params.agentId,
       scope: params.scope,
       source: 'operator',
-      label: `${describeScope(params.scope)} for ${formatDuration(durationMs)}`,
+      label: `${params.effect === 'deny' ? 'deny ' : ''}${describeScope(params.scope)} for ${formatDuration(durationMs)}`,
       expiresAt: new Date(Date.now() + durationMs).toISOString(),
       ...(params.maxUses !== undefined ? { usesRemaining: params.maxUses } : {}),
+      ...(params.effect === 'deny' ? { effect: 'deny' as const } : {}),
     });
-    this.sweepPending(grant);
+    if (params.effect === 'deny') this.sweepPendingDeny(grant);
+    else this.sweepPending(grant);
     return grant;
   }
 
@@ -701,12 +761,12 @@ export class HitlEngine implements ApprovalApi {
     return approved;
   }
 
-  private scopeFromSpec(req: PendingRequest, spec: GrantSpec): GrantScope {
+  private scopeFromSpec(req: PendingRequest, spec: GrantSpec, forDeny = false): GrantScope {
     const subject = req.subject;
     if (!subject || req.kind !== 'call') {
       throw new GrantSpecError('Only tool-call approvals can be turned into a grant');
     }
-    if (subject.escalated) {
+    if (subject.escalated && !forDeny) {
       throw new GrantSpecError(
         'This call was flagged for review by a security check; it cannot be widened into a grant'
       );

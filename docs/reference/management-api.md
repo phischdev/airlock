@@ -332,6 +332,12 @@ curl -X POST http://localhost:4113/hitl/grants \
   -d '{"agent": "research", "scope": {"kind": "provider", "provider": "gmail"}, "duration_ms": 1800000}'
 ```
 
+Pass `"effect": "deny"` to create a block instead: covered calls are refused at once, without
+asking. A block has the same scope, session and expiry rules as an allow, is never used up, and also
+covers flagged (escalated) calls. When an allow and a block both cover a call, the block wins unless
+the allow is strictly narrower (session-bound before agent-wide, then `call`, `tool`, `profile`,
+`tier`/`provider`). Grants list their `effect` when it is `deny`.
+
 The same routes are available to companion devices under `/mobile/approvals/decisions`,
 `/mobile/batches/:batch/decision` and `/mobile/grants`.
 
@@ -345,6 +351,18 @@ curl -X POST http://localhost:4113/hitl/deny/550e8400-e29b-41d4-a716-44665544000
   -H "Authorization: Bearer $MANAGEMENT_API_SECRET" \
   -H "Content-Type: application/json" \
   -d '{"reason": "Not authorized for production pushes"}'
+```
+
+To deny and keep refusing similar calls, add a `grant` with the same shape as on approval. It is
+stored as a block, other pending requests it covers are denied too (`denied` lists them all), and
+the agent's error says how long the block holds:
+
+```bash
+curl -X POST http://localhost:4113/hitl/deny/550e8400-e29b-41d4-a716-446655440000 \
+  -H "Authorization: Bearer $MANAGEMENT_API_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"reason": "No installs today", "grant": {"scope": "tool", "duration_ms": 28800000}}'
+# → {"ok": true, "denied": ["…"], "grant": {"id": "…", "effect": "deny", …}}
 ```
 
 ### `GET /audit`

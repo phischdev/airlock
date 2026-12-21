@@ -46,6 +46,8 @@ export interface ApprovalGrantEntry {
   expires_at: string | null;
   uses_remaining: number | null;
   revoked_at: string | null;
+  /** `allow` (default) lets covered calls through; `deny` refuses them without asking. */
+  effect?: 'allow' | 'deny';
 }
 
 export interface MobileDeviceEntry {
@@ -144,7 +146,8 @@ export class AuditDb {
         created_at     TEXT NOT NULL,
         expires_at     TEXT,
         uses_remaining INTEGER,
-        revoked_at     TEXT
+        revoked_at     TEXT,
+        effect         TEXT NOT NULL DEFAULT 'allow'
       );
       CREATE INDEX IF NOT EXISTS idx_grants_agent ON approval_grants(agent_id);
     `);
@@ -172,6 +175,12 @@ export class AuditDb {
     );
     if (!hitlCols.has('meta')) {
       this.db.exec('ALTER TABLE hitl_queue ADD COLUMN meta TEXT');
+    }
+    const grantCols = new Set(
+      (this.db.pragma('table_info(approval_grants)') as Array<{ name: string }>).map((c) => c.name)
+    );
+    if (!grantCols.has('effect')) {
+      this.db.exec("ALTER TABLE approval_grants ADD COLUMN effect TEXT NOT NULL DEFAULT 'allow'");
     }
     // `code` is UNIQUE, which already indexes it; older databases also carried a duplicate index.
     this.db.exec('DROP INDEX IF EXISTS idx_hitl_code');
@@ -239,11 +248,11 @@ export class AuditDb {
       insertGrant: this.db.prepare(`
         INSERT INTO approval_grants (
           id, agent_id, session_id, scope, source, approval_id, label,
-          created_at, expires_at, uses_remaining, revoked_at
+          created_at, expires_at, uses_remaining, revoked_at, effect
         )
         VALUES (
           @id, @agent_id, @session_id, @scope, @source, @approval_id, @label,
-          @created_at, @expires_at, @uses_remaining, @revoked_at
+          @created_at, @expires_at, @uses_remaining, @revoked_at, @effect
         )
       `),
       updateGrantUses: this.db.prepare(
@@ -317,7 +326,7 @@ export class AuditDb {
   }
 
   insertGrant(entry: ApprovalGrantEntry): void {
-    this.stmts.insertGrant.run(entry);
+    this.stmts.insertGrant.run({ ...entry, effect: entry.effect ?? 'allow' });
   }
 
   updateGrantUses(id: string, usesRemaining: number): void {
