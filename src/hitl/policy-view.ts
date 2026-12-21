@@ -10,6 +10,8 @@ import { profilesForTool } from './runtime.js';
  */
 export interface PolicyView {
   agents: string[];
+  /** Configured groups and their agents, for the `group` node of a rule (POST /hitl/rules). */
+  groups: Record<string, string[]>;
   tools: PolicyViewTool[];
 }
 
@@ -22,13 +24,17 @@ export interface PolicyViewTool {
   available: boolean;
   /** Profiles whose allow/ask lists cover the name. */
   profiles: string[];
-  /** The configured decision per agent. Grants come on top, see GET /hitl/grants. */
-  agents: Record<string, { base: Decision }>;
+  /**
+   * The configured decision per agent. `deny` only where the config forbids a tool the agent would
+   * otherwise have, `none` where it simply has no access. Grants and blocks come on top, see
+   * GET /hitl/grants.
+   */
+  agents: Record<string, { base: Decision | 'none' }>;
 }
 
 export interface PolicyViewDeps {
   config: Config;
-  allowlist: Pick<AllowlistEngine, 'evaluate'>;
+  allowlist: Pick<AllowlistEngine, 'evaluate' | 'evaluateDetailed'>;
   registry: Pick<ToolRegistry, 'getAllTools'>;
 }
 
@@ -42,6 +48,17 @@ function aliases(config: Config): Map<string, string> {
     }
   }
   return out;
+}
+
+function baseRule(
+  allowlist: PolicyViewDeps['allowlist'],
+  agent: string,
+  tool: string
+): Decision | 'none' {
+  const decision = allowlist.evaluate(agent, tool);
+  if (decision !== 'deny') return decision;
+  const { candidates } = allowlist.evaluateDetailed(agent, tool);
+  return candidates.some((c) => c.source !== 'deny') ? 'deny' : 'none';
 }
 
 /** Every tool a provider offers and every alias, with the decision each agent gets for it. */
@@ -59,9 +76,13 @@ export function buildPolicyView(deps: PolicyViewDeps): PolicyView {
       available: offered.has(target ?? name),
       profiles: profilesForTool(config, name),
       agents: Object.fromEntries(
-        agents.map((agentId) => [agentId, { base: allowlist.evaluate(agentId, name) }])
+        agents.map((agentId) => [agentId, { base: baseRule(allowlist, agentId, name) }])
       ),
     };
   });
-  return { agents, tools };
+  const groups: Record<string, string[]> = {};
+  for (const agentId of agents) {
+    for (const group of config.agents[agentId].groups ?? []) (groups[group] ??= []).push(agentId);
+  }
+  return { agents, groups, tools };
 }

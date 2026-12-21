@@ -645,12 +645,13 @@ tool calls, so a UI can show what applies without re-implementing pattern preced
 ```json
 {
   "agents": ["claude-code", "research"],
+  "groups": { "coding": ["claude-code"] },
   "tools": [
     {
       "name": "github/create_pr",
       "available": true,
       "profiles": ["developer"],
-      "agents": { "claude-code": { "base": "ask" }, "research": { "base": "deny" } }
+      "agents": { "claude-code": { "base": "ask" }, "research": { "base": "none" } }
     }
   ]
 }
@@ -658,7 +659,9 @@ tool calls, so a UI can show what applies without re-implementing pattern preced
 
 `alias_of` is set for an alias and names the provider tool behind it. `available` says whether a
 provider currently offers the tool. `profiles` lists the profiles whose allow/ask lists cover the
-name. `base` is `allow`, `ask` or `deny`; grants come on top (see `GET /hitl/grants`).
+name. `base` is `allow`, `ask`, `deny` where the config forbids a tool the agent would otherwise
+have, or `none` where it simply has no access; grants and blocks come on top (see `GET /hitl/grants`).
+`groups` lists the configured groups with their agents.
 
 ### `GET /activity`
 
