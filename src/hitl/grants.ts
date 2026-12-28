@@ -190,6 +190,7 @@ export class GrantStore {
   private grants = new Map<string, Grant>();
   private now: () => number;
   private lastLoadAt = Number.NEGATIVE_INFINITY;
+  private blockListeners: (() => void)[] = [];
 
   constructor(
     private persistence: GrantPersistence | undefined,
@@ -283,6 +284,7 @@ export class GrantStore {
       },
       'Approval grant created'
     );
+    if (grant.effect === 'deny') for (const listener of this.blockListeners) listener();
     return true;
   }
 
@@ -320,6 +322,11 @@ export class GrantStore {
   private includesAgent(grant: Grant, agentId: string): boolean {
     if (!grant.who) return grant.agentId === agentId;
     return grant.who.some((node) => whoIncludesAgent(node, agentId, this.options));
+  }
+
+  /** Called after a block is in force, to end what is already running (event streams). */
+  onBlock(listener: () => void): void {
+    this.blockListeners.push(listener);
   }
 
   /** Whether any block is active, so ungated calls can skip the lookup. */
@@ -450,8 +457,8 @@ export class GrantStore {
     }
     // Event subscriptions (`event:<provider>/<name>`) must never be implicitly authorized by
     // tool-level provider, tier, or profile grants — only an exact `call` or exact `tool` grant
-    // scoped to `event:<name>` may cover them.
-    if (subject.tool.startsWith('event:') && scope.kind !== 'tool') return false;
+    // scoped to `event:<name>` may cover them. A block of any width does cover them.
+    if (subject.tool.startsWith('event:') && scope.kind !== 'tool' && !forDeny) return false;
 
     switch (scope.kind) {
       case 'tool':

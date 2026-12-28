@@ -12,6 +12,7 @@ export interface EventStreamLimits {
 export interface TrackedEventStream {
   id: string;
   agentId: string;
+  sessionId?: string;
   eventName: string;
   args: Record<string, unknown>;
   /** True when the stream was explicitly approved through HITL (`events.ask`). */
@@ -90,14 +91,14 @@ export class EventStreamManager {
   }
 
   /**
-   * Re-check every reserved/open stream after a config reload or event catalog refresh.
+   * Re-check every reserved/open stream after a config reload, event catalog refresh or new block.
    * Any stream that is no longer permitted receives `notifications/events/terminated` with the
    * returned error (`Forbidden` `-32024`, `NotFound` `-32023`, or `Unsupported` `-32026`) and is
    * torn down immediately.
    */
   async revokeDisallowed(
     check: (
-      stream: Pick<TrackedEventStream, 'agentId' | 'eventName' | 'args' | 'approved'>
+      stream: Pick<TrackedEventStream, 'agentId' | 'sessionId' | 'eventName' | 'args' | 'approved'>
     ) => EventStreamErrorObject | undefined
   ): Promise<number> {
     const toTerminate: Array<{ stream: TrackedEventStream; error: EventStreamErrorObject }> = [];
@@ -108,10 +109,7 @@ export class EventStreamManager {
 
     if (toTerminate.length === 0) return 0;
 
-    log.info(
-      { count: toTerminate.length },
-      'Terminating event streams after policy/catalog reload'
-    );
+    log.info({ count: toTerminate.length }, 'Terminating event streams that are no longer allowed');
     await Promise.allSettled(
       toTerminate.map(async ({ stream, error }) => {
         this.release(stream.id);

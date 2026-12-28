@@ -21,6 +21,16 @@ export function profileCoversTool(config: Config, profile: string, tool: string)
   return positive >= 0 && positive > bestSpecificity(resolved.deny, tool);
 }
 
+/** The same for what a block covers, which may be an event subscription (`event:<name>`). */
+function profileCovers(config: Config, profile: string, subject: string): boolean {
+  if (!subject.startsWith('event:')) return profileCoversTool(config, profile, subject);
+  const events = config.profiles?.[profile]?.events;
+  if (!events) return false;
+  const name = subject.slice('event:'.length);
+  const positive = bestSpecificity([...events.allow, ...events.ask], name);
+  return positive >= 0 && positive > bestSpecificity(events.deny, name);
+}
+
 export function profilesForTool(config: Config, tool: string): string[] {
   return Object.keys(config.profiles ?? {})
     .filter((profile) => profileCoversTool(config, profile, tool))
@@ -33,7 +43,7 @@ export function createGrantStore(
   getTree: () => ToolTree | undefined = () => undefined
 ): GrantStore {
   return new GrantStore(auditLogger, {
-    profileCovers: (profile, tool) => profileCoversTool(getConfig(), profile, tool),
+    profileCovers: (profile, tool) => profileCovers(getConfig(), profile, tool),
     groupCovers: (group, agentId) => getConfig().agents[agentId]?.groups?.includes(group) ?? false,
     // Tool-group nodes in rules.
     nodeCovers: (node, agentId, tool, forDeny) =>

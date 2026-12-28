@@ -4,7 +4,8 @@ import type { AirlockCallContext } from '../../airlock/context.js';
 import type { SandboxDisplayInfo } from '../../sandbox/index.js';
 import type { Middleware, ToolCallContext, ToolCallResponse } from '../types.js';
 import { serializeAuditArgs } from '../audit-args.js';
-import { fingerprintCall, type ApprovalSubject, type Grant } from '../../hitl/grants.js';
+import { blockMessage } from '../../hitl/block-message.js';
+import { fingerprintCall, type ApprovalSubject } from '../../hitl/grants.js';
 import {
   fingerprintCallWithUploads,
   type UploadFingerprintBinding,
@@ -35,16 +36,6 @@ function errorResponse(message: string): ToolCallResponse {
     result: { content: [{ type: 'text', text: message }], isError: true },
     text: message,
   };
-}
-
-/** What the agent is told when a block covers its call. */
-const NEVER_MS = 365 * 24 * 60 * 60_000;
-function blockMessage(grant: Grant): string {
-  const until = grant.expiresAt ? Date.parse(grant.expiresAt) : Number.POSITIVE_INFINITY;
-  if (until - Date.now() > NEVER_MS) {
-    return 'Blocked by the operator: this call is not allowed in these circumstances. Do not retry or ask again.';
-  }
-  return `Blocked by the operator until ${grant.expiresAt}. Do not retry or ask again before then.`;
 }
 
 /** What the grant store and approval UIs need to know about this call. */
