@@ -24,6 +24,11 @@ What this means in practice:
   tool calls _executing_ at the same time for one agent. Calls parked on approval don't count.
 - **Disconnects still cancel approvals.** If a client drops a request that is waiting on human
   approval, the pending approval is cancelled.
+- **So does `notifications/cancelled`.** Clients on a 2025 protocol version cancel with a separate
+  message. Airlock matches it by agent, session id and request id, and withdraws the call if exactly
+  one waiting call fits. If several agents share one profile, give each its own session id, otherwise
+  equal request ids can't be told apart and the call keeps waiting. A call that already reached the
+  provider is left alone.
 
 The deprecated SSE endpoint (`/agents/<agent>/sse`) still holds sessions and keeps the session
 limits in `security.limits`.

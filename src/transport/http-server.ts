@@ -3,9 +3,10 @@ import type { ServerResponse } from 'http';
 import { createMcpHandler, type McpHttpHandler } from '@modelcontextprotocol/server';
 import { toNodeHandler, type NodeMcpRequestHandler } from '@modelcontextprotocol/node';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { createAgentServer } from './agent-server.js';
+import { createAgentServer, explicitSessionId } from './agent-server.js';
 import type { AgentServerDeps } from './agent-server.js';
 import type { ToolCatalogMode } from '../config/schema.js';
+import { LegacyCancellations } from './legacy-cancel.js';
 import { validateHttpEventRoutingHeaders } from '../events/service.js';
 import { childLogger } from '../util/logger.js';
 import {
@@ -30,7 +31,8 @@ const log = childLogger('http-server');
  *
  * What a session used to give us is now per-request:
  * - disconnect detection: the request's own abort signal (see `anySignal` in agent-server), which
- *   fires when the client cancels or drops the connection a parked HITL call is waiting on;
+ *   fires when the client drops the connection a parked HITL call is waiting on. 2025-era clients
+ *   cancel with a separate POST instead, which `LegacyCancellations` matches to the parked call;
  * - session-scoped grants: an agent-supplied session id (`_meta["dev.airlock/session"]`, the
  *   `X-Airlock-Session-Id` header, or `?session=`), resolved through `resolveSessionId`.
  */
@@ -53,6 +55,7 @@ export async function httpServerPlugin(
   const handlers = new Map<string, { handler: McpHttpHandler; node: NodeMcpRequestHandler }>();
   const shutdownAc = new AbortController();
   const activeResponses = new Set<ServerResponse>();
+  const legacyCancellations = new LegacyCancellations();
 
   function handlerFor(profileId: string, toolCatalogMode?: ToolCatalogMode): NodeMcpRequestHandler {
     const cacheKey = `${profileId}:${toolCatalogMode ?? 'default'}`;
@@ -70,6 +73,10 @@ export async function httpServerPlugin(
           era: reqCtx.era,
           signal: shutdownAc.signal,
           ...(toolCatalogMode ? { toolCatalogMode } : {}),
+          legacyCancel: {
+            calls: legacyCancellations,
+            session: explicitSessionId({}, reqCtx.requestInfo),
+          },
           ...(resolveSessionId
             ? { resolveSessionId: (id: string) => resolveSessionId(profileId, id) }
             : {}),
