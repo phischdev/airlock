@@ -180,7 +180,7 @@ export class Gateway {
     const adapters = this.buildAdapters();
 
     // Allowlist + registry + SEP-3415 events
-    this.allowlist = new AllowlistEngine(this.config.agents);
+    this.allowlist = new AllowlistEngine(this.config.agents, this.config.tool_groups);
     this.registry = new ToolRegistry(
       adapters,
       this.allowlist,
@@ -690,7 +690,7 @@ export class Gateway {
     this.hitlEngine.configure(engineOptionsFromConfig(newConfig, () => this.config));
     // Apply allowlist, registry agent/alias map, per-agent upload revocations, and event-stream
     // revocation immediately — do not wait for slow upstream pool reconnects.
-    this.allowlist.reload(newConfig.agents);
+    this.allowlist.reload(newConfig.agents, newConfig.tool_groups);
     this.registry.reloadAgents(newConfig.agents, getProviderInstructions(newConfig.providers));
     for (const agentId of this.downstreamSessionIds.keys()) {
       if (!(agentId in newConfig.agents)) {
