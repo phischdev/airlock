@@ -143,6 +143,10 @@ export function createAgentServer(deps: AgentServerDeps): Server {
     return decision !== 'deny' && decision !== 'ask';
   };
 
+  /** What compact mode searches, under the names the agent calls. */
+  const catalog = () =>
+    registry.catalogFor?.(agentId) ?? registry.getFilteredWithDecisions(agentId);
+
   // Server-level instructions are fixed at construction, which is fine: a server instance is created
   // per agent session, so each session picks up the current registry state for that agent.
   //
@@ -154,9 +158,7 @@ export function createAgentServer(deps: AgentServerDeps): Server {
       // Exclude visibility:["app"] tools from both provider instructions and model-facing provider
       // counts so app-only tools and app-only providers never leak into model context.
       const baseInstructions = registry.getInstructionsFor(agentId, { excludeAppOnly: true });
-      const modelVisibleTools = registry
-        .getFilteredWithDecisions(agentId)
-        .filter((entry) => !isAppOnlyTool(entry.tool));
+      const modelVisibleTools = catalog().filter((entry) => !isAppOnlyTool(entry.tool));
       instructions = buildCompactInstructions(modelVisibleTools, baseInstructions, {
         allowSearch: isCompactToolAllowed(AIRLOCK_SEARCH_TOOLS_TOOL),
         allowCall: isCompactToolAllowed(AIRLOCK_CALL_TOOL_TOOL),
@@ -197,9 +199,10 @@ export function createAgentServer(deps: AgentServerDeps): Server {
     // does it. When support is unknown (a 2025 client over stateless HTTP) they pass through: the
     // host is the one that knows, and every call is policy-checked either way.
     const hideAppOnly = uiSupport(reqCtx) === false;
-    const visibleTools = registry
-      .getFiltered(agentId)
-      .filter((tool) => !(hideAppOnly && isAppOnlyTool(tool)));
+    // Tool-group names for agents with services.
+    const visibleTools = (registry.listForAgent?.(agentId) ?? registry.getFiltered(agentId)).filter(
+      (tool) => !(hideAppOnly && isAppOnlyTool(tool))
+    );
 
     const advertisedTools = compactMode
       ? [
@@ -370,9 +373,7 @@ export function createAgentServer(deps: AgentServerDeps): Server {
           markDispatched(searchCtx);
           // Unconditionally exclude MCP Apps visibility:["app"] tools: search returns plain JSON
           // text straight into model context, where the host cannot strip app-only descriptors.
-          const visible = registry
-            .getFilteredWithDecisions(agentId)
-            .filter((entry) => !isAppOnlyTool(entry.tool));
+          const visible = catalog().filter((entry) => !isAppOnlyTool(entry.tool));
           const searchResult = searchVisibleTools(visible, searchParams);
           const text = JSON.stringify(searchResult);
           auditLogger.log({
@@ -424,7 +425,7 @@ export function createAgentServer(deps: AgentServerDeps): Server {
     // allowlist patterns ("provider/*") and the registry both work correctly.
     // Filter out app-only tools BEFORE building ambiguity candidate lists so hidden app-only
     // tool names are never disclosed in ambiguity errors.
-    const allTools = registry.getFiltered(agentId);
+    const allTools = registry.listForAgent?.(agentId) ?? registry.getFiltered(agentId);
     const hideAppOnly = viaCompactCallTool || uiSupport(reqCtx) === false;
     const callableTools = hideAppOnly ? allTools.filter((t) => !isAppOnlyTool(t)) : allTools;
     let match: (typeof allTools)[number] | undefined;
@@ -499,7 +500,22 @@ export function createAgentServer(deps: AgentServerDeps): Server {
       }
     }
 
-    const toolName = match?.name ?? sanitizedName;
+    // A tree agent calls by the names it was shown; inside, the provider name counts.
+    const sent = match?.name ?? sanitizedName;
+    const toolName = registry.callTarget ? registry.callTarget(agentId, sent) : sent;
+    if (toolName === undefined) {
+      auditLogger.log({
+        agent_id: agentId,
+        request_id: generateId(),
+        tool: sanitizedName,
+        args: JSON.stringify(rawArgs),
+        result: 'denied',
+      });
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidRequest,
+        `Tool not available: ${sanitizedName}`
+      );
+    }
     const args = rawArgs;
     const chain = staticChain ?? buildMiddlewareChain(agentConfig);
 

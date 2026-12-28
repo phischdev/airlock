@@ -367,9 +367,12 @@ export class AirlockBackendAdapter implements BackendAdapter {
       ) {
         return { success: false, error: `calls[${index}].arguments must be an object` };
       }
+      // A tool-group tool is named only by the name the agent was shown.
+      const named = visible.filter((candidate) => candidate.wireName === undefined);
       const entry =
-        visible.find((candidate) => candidate.tool.name === tool) ??
-        visible.find((candidate) => sanitizeToolName(candidate.tool.name) === tool);
+        visible.find((candidate) => candidate.wireName === tool) ??
+        named.find((candidate) => candidate.tool.name === tool) ??
+        named.find((candidate) => sanitizeToolName(candidate.tool.name) === tool);
       if (!entry || isAirlockTool(entry.tool.name) || isAirlockCompactTool(entry.tool.name)) {
         return { success: false, error: `calls[${index}]: tool not available: ${tool}` };
       }
