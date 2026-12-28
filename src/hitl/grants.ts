@@ -3,6 +3,15 @@ import type { ApprovalGrantEntry } from '../audit/db.js';
 import { generateId } from '../util/id.js';
 import { stableStringify } from '../util/stable-json.js';
 import { childLogger } from '../util/logger.js';
+import {
+  describeWhat,
+  isExactCall,
+  whatCovers,
+  whoCovers,
+  whoIncludesAgent,
+  type WhatNode,
+  type WhoNode,
+} from './rules.js';
 
 const log = childLogger('hitl-grants');
 
@@ -41,7 +50,9 @@ export type GrantScope =
   /** Any tool from one provider. */
   | { kind: 'provider'; provider: string }
   /** Any tool a named profile lists under allow/ask. */
-  | { kind: 'profile'; profile: string };
+  | { kind: 'profile'; profile: string }
+  /** Anything at least one of the nodes covers. Used by rules, together with `who`. */
+  | { kind: 'any'; any: WhatNode[] };
 
 export type GrantSource = 'approval' | 'operator' | 'plan' | 'async';
 
@@ -65,26 +76,11 @@ export interface Grant {
    * covered calls are refused at once instead of asking. Never consumed, never auto-approves.
    */
   effect?: 'deny';
-}
-
-/** How narrow a grant is, for deny-vs-allow precedence (higher = narrower). */
-const KIND_RANK: Record<GrantScope['kind'], number> = {
-  call: 4,
-  tool: 3,
-  profile: 2,
-  tier: 1,
-  provider: 1,
-};
-
-/**
- * True when grant `a` is strictly narrower than `b`: session-bound beats agent-wide,
- * then call > tool > profile > tier/provider. Equal rank is not narrower, so a block wins ties.
- */
-export function narrowerThan(a: Grant, b: Grant): boolean {
-  const sa = a.sessionId ? 1 : 0;
-  const sb = b.sessionId ? 1 : 0;
-  if (sa !== sb) return sa > sb;
-  return KIND_RANK[a.scope.kind] > KIND_RANK[b.scope.kind];
+  /**
+   * Set on rules, and then decides alone whom the grant applies to: `agentId` is
+   * RULE_AGENT_ID and `sessionId` is unset.
+   */
+  who?: WhoNode[];
 }
 
 /** Everything the gate knows about a call that needs approval. */
@@ -144,12 +140,16 @@ export interface GrantPersistence {
   consumeGrantUse?(id: string): boolean;
   getGrantById?(id: string): ApprovalGrantEntry | undefined;
   revokeGrant?(id: string): void;
+  /** Revoke `id` and insert `entry` in one transaction; false if `id` is not active. */
+  replaceGrant?(id: string, entry: ApprovalGrantEntry): boolean;
   getActiveGrants?(): ApprovalGrantEntry[];
 }
 
 export interface GrantStoreOptions {
   /** Whether a named profile lists the tool under allow/ask (and doesn't deny it). */
   profileCovers?: (profile: string, tool: string) => boolean;
+  /** Whether an agent's config lists it in a group. */
+  groupCovers?: (group: string, agentId: string) => boolean;
   now?: () => number;
 }
 
@@ -164,6 +164,7 @@ const SCOPE_PRIORITY: Record<GrantScope['kind'], number> = {
   tier: 2,
   provider: 3,
   profile: 4,
+  any: 5,
 };
 
 /** How often a miss may re-read the database for grants created by another process. */
@@ -192,7 +193,10 @@ export class GrantStore {
     for (const row of rows) {
       if (this.grants.has(row.id)) continue;
       try {
-        const { scope, deny } = readScope(row.scope);
+        const { scope, who, deny } = readScope(row.scope);
+        if (scope.kind === 'any' && !(Array.isArray(scope.any) && Array.isArray(who))) {
+          throw new Error('rule without nodes');
+        }
         this.grants.set(row.id, {
           id: row.id,
           agentId: row.agent_id,
@@ -205,6 +209,7 @@ export class GrantStore {
           ...(row.expires_at ? { expiresAt: row.expires_at } : {}),
           ...(row.uses_remaining !== null ? { usesRemaining: row.uses_remaining } : {}),
           ...(deny ? { effect: 'deny' as const } : {}),
+          ...(who ? { who } : {}),
         });
       } catch (err) {
         log.warn({ err, id: row.id }, 'Skipping unreadable persisted grant');
@@ -214,13 +219,52 @@ export class GrantStore {
   }
 
   create(input: Omit<Grant, 'id' | 'createdAt'>): Grant {
-    const grant: Grant = {
-      ...input,
-      id: generateId(),
-      createdAt: new Date(this.now()).toISOString(),
-    };
+    const grant = this.build(input);
+    this.add(grant);
+    return grant;
+  }
+
+  /** A grant that is not in force yet, so a caller can check it before `add`. */
+  build(input: Omit<Grant, 'id' | 'createdAt'>): Grant {
+    return { ...input, id: generateId(), createdAt: new Date(this.now()).toISOString() };
+  }
+
+  /**
+   * Put a grant in force. with `replaces`, that grant ends in the same transaction;
+   * returns false, and changes nothing, if it is no longer active. The database goes first, so a
+   * failed write never leaves a grant that only this process knows.
+   */
+  add(grant: Grant, replaces?: string): boolean {
+    const entry = this.toEntry(grant);
+    if (replaces !== undefined) {
+      if (!this.isGrantActive(replaces)) return false;
+      if (this.persistence?.replaceGrant) {
+        if (!this.persistence.replaceGrant(replaces, entry)) return false;
+      } else {
+        this.persistence?.revokeGrant?.(replaces);
+        this.persistence?.insertGrant?.(entry);
+      }
+      this.grants.delete(replaces);
+    } else {
+      this.persistence?.insertGrant?.(entry);
+    }
     this.grants.set(grant.id, grant);
-    this.persistence?.insertGrant?.({
+    log.info(
+      {
+        id: grant.id,
+        agentId: grant.agentId,
+        scope: withoutArgs(grant.scope),
+        expiresAt: grant.expiresAt,
+        ...(grant.who ? { who: grant.who } : {}),
+        ...(replaces ? { replaces } : {}),
+      },
+      'Approval grant created'
+    );
+    return true;
+  }
+
+  private toEntry(grant: Grant): ApprovalGrantEntry {
+    return {
       id: grant.id,
       agent_id: grant.agentId,
       session_id: grant.sessionId ?? null,
@@ -232,12 +276,7 @@ export class GrantStore {
       expires_at: grant.expiresAt ?? null,
       uses_remaining: grant.usesRemaining ?? null,
       revoked_at: null,
-    });
-    log.info(
-      { id: grant.id, agentId: grant.agentId, scope: grant.scope, expiresAt: grant.expiresAt },
-      'Approval grant created'
-    );
-    return grant;
+    };
   }
 
   revoke(id: string): boolean {
@@ -252,7 +291,20 @@ export class GrantStore {
 
   list(agentId?: string): Grant[] {
     this.prune();
-    return [...this.grants.values()].filter((g) => !agentId || g.agentId === agentId);
+    return [...this.grants.values()].filter((g) => !agentId || this.includesAgent(g, agentId));
+  }
+
+  private includesAgent(grant: Grant, agentId: string): boolean {
+    if (!grant.who) return grant.agentId === agentId;
+    return grant.who.some((node) => whoIncludesAgent(node, agentId, this.options));
+  }
+
+  /** Whether any block is active, so ungated calls can skip the lookup. */
+  hasBlocks(): boolean {
+    for (const grant of this.grants.values()) {
+      if (grant.effect === 'deny' && this.isActive(grant)) return true;
+    }
+    return false;
   }
 
   /** Check whether a grant is still active, honoring cross-process SQLite revocations. */
@@ -286,14 +338,17 @@ export class GrantStore {
     return best;
   }
 
-  /** The narrowest active block covering a subject (escalated calls included). */
+  /**
+   * The active block covering a subject (escalated calls included). With several, the
+   * one that holds longest, so the end date the agent is told is true.
+   */
   findDeny(subject: ApprovalSubject): Grant | undefined {
     this.prune();
     let best: Grant | undefined;
     for (const grant of this.grants.values()) {
       if (grant.effect !== 'deny') continue;
       if (!this.covers(grant, subject, true)) continue;
-      if (!best || narrowerThan(grant, best)) best = grant;
+      if (!best || endOf(grant) > endOf(best)) best = grant;
     }
     return best;
   }
@@ -351,16 +406,25 @@ export class GrantStore {
 
   covers(grant: Grant, subject: ApprovalSubject, forDeny = false): boolean {
     if (!this.isActive(grant)) return false;
-    if (grant.agentId !== subject.agentId) return false;
-    if (grant.sessionId && grant.sessionId !== subject.sessionId) return false;
+    if (grant.who) {
+      if (!grant.who.some((node) => whoCovers(node, subject, this.options))) return false;
+    } else {
+      if (grant.agentId !== subject.agentId) return false;
+      if (grant.sessionId && grant.sessionId !== subject.sessionId) return false;
+    }
 
     const scope = grant.scope;
     if (scope.kind === 'call') {
       if (subject.detectorEscalated && grant.source === 'plan') return false;
       return scope.tool === subject.tool && scope.fingerprint === subject.fingerprint;
     }
+    // An exact call inside a rule counts like a `call` grant, escalated or not.
+    if (scope.kind === 'any' && scope.any.some((node) => isExactCall(node, subject))) return true;
     // A block may cover escalated calls; only an allow must not widen past a check.
     if (subject.escalated && !forDeny) return false;
+    if (scope.kind === 'any') {
+      return scope.any.some((node) => whatCovers(node, subject, this.options));
+    }
     // Event subscriptions (`event:<provider>/<name>`) must never be implicitly authorized by
     // tool-level provider, tier, or profile grants — only an exact `call` or exact `tool` grant
     // scoped to `event:<name>` may cover them.
@@ -401,16 +465,40 @@ export class GrantStore {
 const BLOCK_SCOPE_KIND = 'deny';
 
 function storedScope(grant: Grant): string {
-  const { scope } = grant;
+  const scope = grant.who ? { ...grant.scope, who: grant.who } : grant.scope;
   return JSON.stringify(grant.effect === 'deny' ? { kind: BLOCK_SCOPE_KIND, scope } : scope);
 }
 
-function readScope(json: string): { scope: GrantScope; deny: boolean } {
-  const stored = JSON.parse(json) as GrantScope | { kind: 'deny'; scope: GrantScope };
-  if (stored.kind === BLOCK_SCOPE_KIND) return { scope: stored.scope, deny: true };
-  // The older form, which a process of an older build on the same database may still write.
-  const { effect, ...scope } = stored as GrantScope & { effect?: string };
-  return { scope: scope as GrantScope, deny: effect === 'deny' };
+type StoredScope = GrantScope & Pick<Grant, 'who'>;
+
+function readScope(json: string): { scope: GrantScope; who?: WhoNode[]; deny: boolean } {
+  const stored = JSON.parse(json) as StoredScope | { kind: 'deny'; scope: StoredScope };
+  const block = stored.kind === BLOCK_SCOPE_KIND;
+  // The older form of a block, an allow's scope plus `effect`, may still be written by a process of
+  // an older build on the same database.
+  const { effect, who, ...scope } = (block ? stored.scope : stored) as StoredScope & {
+    effect?: string;
+  };
+  return {
+    scope: scope as GrantScope,
+    ...(who ? { who } : {}),
+    deny: block || effect === 'deny',
+  };
+}
+
+/** For the process log, which is no place for the arguments of a call. */
+function withoutArgs(scope: GrantScope): GrantScope {
+  if (scope.kind !== 'any') return scope;
+  return {
+    kind: 'any',
+    any: scope.any.map((n) =>
+      n.kind === 'call' ? { kind: n.kind, tool: n.tool, fingerprint: n.fingerprint } : n
+    ),
+  };
+}
+
+function endOf(grant: Grant): number {
+  return grant.expiresAt ? Date.parse(grant.expiresAt) : Number.POSITIVE_INFINITY;
 }
 
 export function describeScope(scope: GrantScope): string {
@@ -425,6 +513,8 @@ export function describeScope(scope: GrantScope): string {
       return `all ${scope.provider} tools`;
     case 'profile':
       return `tools in profile ${scope.profile}`;
+    case 'any':
+      return describeWhat(scope.any);
   }
 }
 

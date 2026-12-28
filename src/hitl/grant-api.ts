@@ -139,7 +139,8 @@ export function parseOperatorGrantInput(raw: unknown): {
 export function serializeGrant(grant: Grant): Record<string, unknown> {
   return {
     id: grant.id,
-    agentId: grant.agentId,
+    // A rule names its agents in `who` instead.
+    ...(grant.who ? { who: grant.who } : { agentId: grant.agentId }),
     scope: grant.scope,
     source: grant.source,
     ...(grant.label ? { label: grant.label } : {}),
@@ -242,7 +243,12 @@ export function registerGrantRoutes(
   app.get(`${prefix}/grants`, async (request, reply) => {
     if (!authorize(request, reply)) return;
     const { agent } = request.query as { agent?: string };
-    return { grants: engine.listGrants(agent).map(serializeGrant) };
+    return {
+      grants: engine.listGrants(agent).map((grant) => {
+        const call = engine.shownCall(grant);
+        return { ...serializeGrant(grant), ...(call ? { scope: call } : {}) };
+      }),
+    };
   });
 
   // Pre-approve without waiting for a request: "let research read gmail for the next hour".

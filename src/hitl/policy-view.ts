@@ -10,6 +10,8 @@ import { profilesForTool } from './runtime.js';
  */
 export interface PolicyView {
   agents: string[];
+  /** Configured groups and their agents, for the `group` node of a rule (POST /hitl/rules). */
+  groups: Record<string, string[]>;
   tools: PolicyViewTool[];
 }
 
@@ -24,7 +26,8 @@ export interface PolicyViewTool {
   profiles: string[];
   /**
    * The configured decision per agent. `deny` only where the config forbids a tool the agent would
-   * otherwise have, `none` where it simply has no access. Grants come on top, see GET /hitl/grants.
+   * otherwise have, `none` where it simply has no access. Grants and blocks come on top, see
+   * GET /hitl/grants.
    */
   agents: Record<string, { base: Decision | 'none' }>;
 }
@@ -77,5 +80,9 @@ export function buildPolicyView(deps: PolicyViewDeps): PolicyView {
       ),
     };
   });
-  return { agents, tools };
+  const groups: Record<string, string[]> = {};
+  for (const agentId of agents) {
+    for (const group of config.agents[agentId].groups ?? []) (groups[group] ??= []).push(agentId);
+  }
+  return { agents, groups, tools };
 }

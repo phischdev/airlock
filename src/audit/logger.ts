@@ -216,6 +216,9 @@ export class AuditLogger {
   revokeGrant(id: string): void {
     this.db.revokeGrant(id);
   }
+  replaceGrant(id: string, entry: ApprovalGrantEntry): boolean {
+    return this.db.replaceGrant(id, entry);
+  }
   getActiveGrants(): ApprovalGrantEntry[] {
     return this.db.getActiveGrants();
   }

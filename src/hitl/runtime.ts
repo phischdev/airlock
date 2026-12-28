@@ -28,6 +28,7 @@ export function profilesForTool(config: Config, tool: string): string[] {
 export function createGrantStore(auditLogger: AuditLogger, getConfig: () => Config): GrantStore {
   return new GrantStore(auditLogger, {
     profileCovers: (profile, tool) => profileCoversTool(getConfig(), profile, tool),
+    groupCovers: (group, agentId) => getConfig().agents[agentId]?.groups?.includes(group) ?? false,
   });
 }
 

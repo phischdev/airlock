@@ -343,6 +343,28 @@ the allow is strictly narrower (session-bound before agent-wide, then `call`, `t
 The same routes are available to companion devices under `/mobile/approvals/decisions`,
 `/mobile/batches/:batch/decision` and `/mobile/grants`.
 
+### `POST /hitl/rules`
+
+Allow or block over lists in one grant: `who` lists agents, sessions, groups or everyone, `what`
+lists tools, profiles or everything. A node covers everything below it, now and later. Groups are
+only those listed under `agents.<id>.groups`; an agent's name never puts it in a group. Unknown
+names are refused with `400` and the `field` and `index` of the node. A block always wins over an
+allow. Allowing everything is limited to 7 days.
+
+```bash
+curl -X POST http://localhost:4113/hitl/rules \
+  -H "Authorization: Bearer $MANAGEMENT_API_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"effect": "deny", "who": [{"kind": "group", "group": "coding"}],
+       "what": [{"kind": "profile", "profile": "mail-send"}], "duration_ms": 86400000}'
+# → {"ok": true, "rule": {…}, "approved": [], "denied": ["…"]}
+```
+
+`replaces` ends an existing grant in the same transaction, and `request` decides that pending
+request with the rule, even if a security check flagged it. Pending requests the rule covers are
+decided at once and listed in `approved` and `denied`. Rules show up in `GET /hitl/grants`. This
+route is on the management API only, not under `/mobile`.
+
 ### `POST /hitl/deny/:id`
 
 Deny a pending request by canonical approval ID. Short approval codes are not
@@ -623,6 +645,7 @@ tool calls, so a UI can show what applies without re-implementing pattern preced
 ```json
 {
   "agents": ["claude-code", "research"],
+  "groups": { "coding": ["claude-code"] },
   "tools": [
     {
       "name": "github/create_pr",
@@ -637,7 +660,8 @@ tool calls, so a UI can show what applies without re-implementing pattern preced
 `alias_of` is set for an alias and names the provider tool behind it. `available` says whether a
 provider currently offers the tool. `profiles` lists the profiles whose allow/ask lists cover the
 name. `base` is `allow`, `ask`, `deny` where the config forbids a tool the agent would otherwise
-have, or `none` where it simply has no access; grants come on top (see `GET /hitl/grants`).
+have, or `none` where it simply has no access; grants and blocks come on top (see `GET /hitl/grants`).
+`groups` lists the configured groups with their agents.
 
 ### `GET /activity`
 

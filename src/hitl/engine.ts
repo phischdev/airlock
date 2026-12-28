@@ -13,6 +13,14 @@ import {
   type GrantScope,
   type GrantSpec,
 } from './grants.js';
+import {
+  RULE_AGENT_ID,
+  RuleError,
+  callNode,
+  type CallNode,
+  type RuleInput,
+  type WhatNode,
+} from './rules.js';
 import { childLogger } from '../util/logger.js';
 
 const log = childLogger('hitl-engine');
@@ -431,6 +439,7 @@ export class HitlEngine implements ApprovalApi {
     escalated?: boolean;
     escalationReason?: string;
     session?: string;
+    sessionId?: string;
     plan?: PlanEntry[];
     batchId?: string;
     batchCode?: string;
@@ -455,6 +464,8 @@ export class HitlEngine implements ApprovalApi {
           ? { tier: r.subject.tier, provider: r.subject.provider, escalated: r.subject.escalated }
           : {}),
         ...(r.subject?.sessionLabel ? { session: r.subject.sessionLabel } : {}),
+        // What a session node of a rule has to name.
+        ...(r.subject?.sessionId ? { sessionId: r.subject.sessionId } : {}),
         ...(r.escalationReason ? { escalationReason: r.escalationReason } : {}),
         ...(r.plan ? { plan: r.plan } : {}),
         ...(batch ? { batchId: batch.id, batchCode: batch.code } : {}),
@@ -489,12 +500,7 @@ export class HitlEngine implements ApprovalApi {
     return this.grants.consume(subject);
   }
 
-  /** Best allow grant covering this call, without consuming it. */
-  findGrant(subject: ApprovalSubject): Grant | undefined {
-    return this.grants.find(subject);
-  }
-
-  /** Narrowest block covering this call. */
+  /** A block covering this call. It wins over every allow, however narrow. */
   findDenyGrant(subject: ApprovalSubject): Grant | undefined {
     return this.grants.findDeny(subject);
   }
@@ -540,6 +546,114 @@ export class HitlEngine implements ApprovalApi {
       denied.push(other.id);
     }
     return denied;
+  }
+
+  /** Whether any block is active. */
+  hasBlocks(): boolean {
+    return this.grants.hasBlocks();
+  }
+
+  /**
+   * Put a rule in force, optionally ending an older grant in the same transaction and
+   * deciding the request it was made from. Everything is checked first; there is no await in here,
+   * so no call can see the old rule gone and the new one missing.
+   */
+  applyRule(input: RuleInput): { rule: Grant; approved: string[]; denied: string[] } {
+    const deny = input.effect === 'deny';
+    if (input.durationMs > this.opts.maxGrantDurationMs) {
+      throw new RuleError(400, 'duration_ms is longer than this gateway allows', 'duration_ms');
+    }
+    input.who.forEach((node, i) => {
+      if (node.kind === 'session' && !this.knowsSession(node.agent, node.session)) {
+        throw new RuleError(400, 'unknown session', 'who', i);
+      }
+    });
+    const req = input.request === undefined ? undefined : this.pending.get(input.request);
+    if (input.request !== undefined && (req?.kind !== 'call' || !req.subject)) {
+      throw new RuleError(404, 'request is no longer open', 'request');
+    }
+    const scope: GrantScope = { kind: 'any', any: this.resolveWhat(input, req) };
+    const rule = this.grants.build({
+      agentId: RULE_AGENT_ID,
+      who: input.who,
+      scope,
+      source: req ? 'approval' : 'operator',
+      ...(req ? { approvalId: req.id } : {}),
+      label:
+        input.label ??
+        `${deny ? 'deny ' : ''}${describeScope(scope)} for ${formatDuration(input.durationMs)}`,
+      expiresAt: new Date(Date.now() + input.durationMs).toISOString(),
+      ...(deny ? { effect: 'deny' as const } : {}),
+    });
+    // The operator saw this exact call, so `escalated` does not stand in the way here.
+    if (req?.subject && !this.grants.covers(rule, req.subject, true)) {
+      throw new RuleError(400, 'the rule does not cover the request', 'request');
+    }
+    if (!this.grants.add(rule, input.replaces)) {
+      throw new RuleError(409, 'the rule to replace is no longer active', 'replaces');
+    }
+    if (deny) {
+      // Covers the request itself as well.
+      return { rule, approved: [], denied: this.sweepPendingDeny(rule) };
+    }
+    if (req) {
+      if (req.ticket) {
+        req.ticket.grantMeta = { grantId: rule.id, expiresAt: rule.expiresAt, hasUseCap: false };
+      }
+      this.approveRequest(req);
+    }
+    return { rule, approved: [...(req ? [req.id] : []), ...this.sweepPending(rule)], denied: [] };
+  }
+
+  /** What the operator saw when a `call` grant was made from a request, as a rule would list it. */
+  shownCall(grant: Grant): CallNode | undefined {
+    if (grant.scope.kind !== 'call' || !grant.approvalId) return undefined;
+    const row = (this.auditLogger as { getHitlById?: AuditLogger['getHitlById'] }).getHitlById?.(
+      grant.approvalId
+    );
+    // The request of a plan is another tool's: its arguments are the whole plan.
+    if (row?.tool !== grant.scope.tool) return undefined;
+    const { _airlock: _context, ...args } = JSON.parse(row.args) as Record<string, unknown>;
+    return callNode(grant.scope.tool, grant.scope.fingerprint, args);
+  }
+
+  /** Fill in the call a `call` node stands for, see RuleWhat. */
+  private resolveWhat(input: RuleInput, req: PendingRequest | undefined): WhatNode[] {
+    return input.what.flatMap((node, i): WhatNode[] => {
+      if (node.kind !== 'call') return [node];
+      if (req?.subject) return [callNode(req.subject.tool, req.subject.fingerprint, req.args)];
+      if (input.replaces === undefined) {
+        throw new RuleError(400, 'call needs the request it stands for', 'what', i);
+      }
+      const old = this.grants.list().find((g) => g.id === input.replaces);
+      if (!old) {
+        throw new RuleError(409, 'the rule to replace is no longer active', 'replaces');
+      }
+      const calls =
+        old.scope.kind === 'call'
+          ? [this.shownCall(old) ?? old.scope]
+          : old.scope.kind === 'any'
+            ? old.scope.any.filter((n): n is CallNode => n.kind === 'call')
+            : [];
+      if (calls.length === 0) {
+        throw new RuleError(400, 'the rule to replace covers no exact call', 'what', i);
+      }
+      return calls;
+    });
+  }
+
+  /** Session ids are the gateway's own; only ones an operator can have seen here are accepted. */
+  private knowsSession(agentId: string, sessionId: string): boolean {
+    for (const req of this.pending.values()) {
+      if (req.agentId === agentId && req.subject?.sessionId === sessionId) return true;
+    }
+    return this.grants
+      .list(agentId)
+      .some(
+        (g) =>
+          g.sessionId === sessionId ||
+          g.who?.some((n) => n.kind === 'session' && n.agent === agentId && n.session === sessionId)
+      );
   }
 
   /** Create a grant directly (operator pre-approval, not tied to a request). */
@@ -744,6 +858,8 @@ export class HitlEngine implements ApprovalApi {
     for (const other of [...this.pending.values()]) {
       if (other.kind !== 'call' || !other.subject) continue;
       if (!this.grants.covers(grant, other.subject)) continue;
+      // A block wins here too (a config reload can widen one over an open request).
+      if (this.grants.findDeny(other.subject)) continue;
       // Every auto-approval spends a use, so maxUses holds. (An async request then also gets its
       // own single-use call grant, which its retry consumes first.)
       if (!this.grants.consume(other.subject, only)) break;

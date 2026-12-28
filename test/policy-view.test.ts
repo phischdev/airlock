@@ -12,7 +12,7 @@ const overrides = {
 const config = {
   agents: {
     mac: list({ ask: ['tv/*'], allow: ['up/key'], tool_overrides: overrides }),
-    'agent-a': list({ ask: ['tv/install-app'], tool_overrides: overrides }),
+    'agent-a': list({ ask: ['tv/install-app'], tool_overrides: overrides, groups: ['team'] }),
   },
   profiles: {
     tv: list({ ask: ['tv/*'] }),
@@ -32,6 +32,7 @@ describe('policy view', () => {
   it('lists provider tools and aliases, with availability and covering profiles', () => {
     const v = view();
     expect(v.agents).toEqual(['agent-a', 'mac']);
+    expect(v.groups).toEqual({ team: ['agent-a'] });
     expect(v.tools.map((t) => [t.name, t.alias_of, t.available, t.profiles])).toEqual([
       ['tv/install-app', 'up/install', true, ['tv']],
       ['tv/logs', 'up/logs', false, ['tv']],
