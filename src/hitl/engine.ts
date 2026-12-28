@@ -926,6 +926,14 @@ export class HitlEngine implements ApprovalApi {
         }
         return { kind: 'profile', profile: spec.profile };
       }
+      // A tool-group node; it must cover the request (a block: the node itself).
+      case 'node': {
+        if (!spec.node) throw new GrantSpecError('node is required for a node grant');
+        if (!this.grants.nodeCovers(spec.node, subject.agentId, subject.tool, forDeny)) {
+          throw new GrantSpecError(`Node ${spec.node} does not cover ${subject.tool}`);
+        }
+        return { kind: 'any', any: [{ kind: 'node', node: spec.node }] };
+      }
       default:
         throw new GrantSpecError(`Unknown grant scope: ${String(spec.scope)}`);
     }

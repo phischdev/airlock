@@ -37,9 +37,15 @@ export function parseGrantSpecInput(raw: unknown): { spec?: GrantSpec; error?: s
     scope !== 'tool' &&
     scope !== 'tier' &&
     scope !== 'provider' &&
-    scope !== 'profile'
+    scope !== 'profile' &&
+    scope !== 'node'
   ) {
-    return { error: 'grant.scope must be call, tool, tier, provider or profile' };
+    return { error: 'grant.scope must be call, tool, tier, provider, profile or node' };
+  }
+  // A tool-group node, `service` or `service:level`.
+  const node = raw.node;
+  if (scope === 'node' && (typeof node !== 'string' || !node)) {
+    return { error: 'grant.node is required for scope node' };
   }
   const tier = raw.tier;
   if (tier !== undefined && tier !== 'read' && tier !== 'write') {
@@ -60,6 +66,7 @@ export function parseGrantSpecInput(raw: unknown): { spec?: GrantSpec; error?: s
       scope,
       ...(tier ? { tier } : {}),
       ...(profile ? { profile } : {}),
+      ...(scope === 'node' ? { node: node as string } : {}),
       ...(durationMs ? { durationMs } : {}),
       ...(maxUses !== undefined ? { maxUses } : {}),
       ...(sessionOnly === true ? { sessionOnly: true } : {}),
