@@ -554,6 +554,11 @@ export class HitlEngine implements ApprovalApi {
     return denied;
   }
 
+  /** Called after a block is in force. */
+  onBlock(listener: () => void): void {
+    this.grants.onBlock(listener);
+  }
+
   /** Whether any block is active. */
   hasBlocks(): boolean {
     return this.grants.hasBlocks();
