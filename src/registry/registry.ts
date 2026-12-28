@@ -62,6 +62,8 @@ export interface AgentVisibleTool {
   decision: Exclude<Decision, 'deny'>;
   providerId: string;
   resolvedName: string;
+  /** For a tool-group tool, the name the agent sends (`tool.name` stays internal). */
+  wireName?: string;
 }
 
 export class ToolRegistry {
@@ -203,9 +205,77 @@ export class ToolRegistry {
     return this.getFilteredWithDecisions(agentId).map((entry) => entry.tool);
   }
 
+  /** An agent decided by tool groups (it lists `services`). */
+  isTreeAgent(agentId: string): boolean {
+    return this.allowlist.tree?.isTreeAgent(agentId) ?? false;
+  }
+
+  /**
+   * The tools an agent is shown, under the names it calls them by. A tree agent sees
+   * every tool of its services, blocked and unsorted ones too, named from the tree; everything else
+   * as before.
+   */
+  listForAgent(agentId: string): Tool[] {
+    if (!this.isTreeAgent(agentId)) return this.getFiltered(agentId);
+    const tree = this.allowlist.tree;
+    const overrides = this.agents[agentId]?.tool_overrides ?? {};
+    const out: Tool[] = [];
+    for (const t of this.cachedTools) {
+      const placed = tree.view(agentId).byTool.get(t.name);
+      if (!placed) {
+        const decision = this.allowlist.evaluate(agentId, t.name);
+        if (decision !== 'deny') out.push(applyAgentView(t, decision, overrides[t.name]));
+        continue;
+      }
+      if (!placed.name) continue; // shares its name with another tool, see ToolTree.view
+      const detailed = this.allowlist.evaluateDetailed(agentId, t.name);
+      const decision = detailed.decision === 'default-deny' ? 'deny' : detailed.decision;
+      const view = applyAgentView(t, decision === 'deny' ? 'allow' : decision, overrides[t.name]);
+      const refusal =
+        decision === 'deny'
+          ? `Not available: ${detailed.reason ?? 'blocked by the operator'}. `
+          : '';
+      out.push({ ...view, name: placed.name, description: refusal + (view.description ?? '') });
+    }
+    return out;
+  }
+
+  /**
+   * The internal name behind a name an agent sent. For a tree agent, only the names it
+   * was shown count; a provider tool's own name is refused (undefined), so the tree cannot be
+   * bypassed. For other agents the name passes through as before.
+   */
+  callTarget(agentId: string, sent: string): string | undefined {
+    if (!this.isTreeAgent(agentId)) return sent;
+    const raw = this.allowlist.tree.view(agentId).byName.get(sent);
+    if (raw) return raw;
+    const other = this.getFiltered(agentId).find(
+      (t) => t.name === sent || t.name.replace(/\//g, '_') === sent
+    );
+    return other && !this.allowlist.tree.place(agentId, other.name) ? other.name : undefined;
+  }
+
+  /**
+   * The callable tools as compact mode lists them: under the names the agent calls them by, and a
+   * tree tool under its service instead of the provider it comes from.
+   */
+  catalogFor(agentId: string): AgentVisibleTool[] {
+    return this.getFilteredWithDecisions(agentId).map((entry) =>
+      entry.wireName === undefined
+        ? entry
+        : {
+            ...entry,
+            tool: { ...entry.tool, name: entry.wireName },
+            providerId:
+              this.allowlist.tree.place(agentId, entry.resolvedName)?.service ?? entry.providerId,
+          }
+    );
+  }
+
   getFilteredWithDecisions(agentId: string): AgentVisibleTool[] {
     const agent = this.agents[agentId];
     const overrides = agent?.tool_overrides ?? {};
+    const treeView = this.isTreeAgent(agentId) ? this.allowlist.tree.view(agentId) : undefined;
 
     const filtered = this.cachedTools
       .map((t): AgentVisibleTool | undefined => {
@@ -213,6 +283,9 @@ export class ToolRegistry {
         // descriptor here so the alias loop below emits the single descriptor carrying the real
         // alias target's schema, visibility metadata, and resolvedName.
         if (overrides[t.name]?.alias_of) return undefined;
+        // A tree tool keeps its provider name inside; `wireName` is what the agent sends.
+        const placed = treeView?.byTool.get(t.name);
+        if (placed && !placed.name) return undefined;
         const decision = this.allowlist.evaluate(agentId, t.name);
         if (decision === 'deny') return undefined;
         return {
@@ -220,6 +293,7 @@ export class ToolRegistry {
           decision,
           providerId: providerIdForTool(t.name),
           resolvedName: t.name,
+          ...(placed ? { wireName: placed.name } : {}),
         };
       })
       .filter((entry): entry is AgentVisibleTool => Boolean(entry));

@@ -77,7 +77,10 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts): 
     }
     if (!checkAgentAuth(request, reply, deps)) return;
 
-    const tools = deps.registry.getFiltered(agentId).filter((t) => !isAppOnlyTool(t));
+    // Tool-group names for agents with services.
+    const tools = (
+      deps.registry.listForAgent?.(agentId) ?? deps.registry.getFiltered(agentId)
+    ).filter((t) => !isAppOnlyTool(t));
     return reply.send({ tools });
   });
 
@@ -91,7 +94,7 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts): 
       return reply.status(400).send({ error: 'Missing required field: tool' });
     }
 
-    const { tool, args = {} } = body;
+    const { tool: sent, args = {} } = body;
     if (!isRecord(args)) {
       return reply.status(400).send({ error: 'Field "args" must be a JSON object' });
     }
@@ -109,6 +112,22 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts): 
     const deps = getDeps(agentId, sessionKey);
     if (!deps) {
       return reply.status(404).send({ error: `Unknown agent: ${agentId}` });
+    }
+    // A tree agent calls by the names it was shown; inside, the provider name counts.
+    const tool = deps.registry.callTarget ? deps.registry.callTarget(agentId, sent) : sent;
+    if (tool === undefined) {
+      deps.auditLogger.log({
+        agent_id: agentId,
+        request_id: generateId(),
+        tool: sent,
+        args: JSON.stringify(args),
+        result: 'denied',
+      });
+      return reply.send({
+        success: false,
+        error: `Tool not available: ${sent}`,
+        metadata: { duration_ms: 0 },
+      });
     }
     const visibleTools = deps.registry.getFiltered(agentId);
     const matchedTool =
