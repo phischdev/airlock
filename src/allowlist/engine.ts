@@ -1,6 +1,7 @@
 import { bestSpecificity, specificity } from './pattern.js';
 import { isAirlockApprovalTool } from '../airlock/tools.js';
 import type { AgentConfig } from '../config/schema.js';
+import { decideTree } from '../tool-groups/decide.js';
 import { ToolTree } from '../tool-groups/resolve.js';
 import type { ToolGroupsConfig } from '../tool-groups/schema.js';
 
@@ -17,6 +18,8 @@ export interface AllowlistEvaluation {
   decision: DetailedDecision;
   match?: AllowlistMatch;
   candidates: AllowlistMatch[];
+  /** Why a tool of a service is refused without a block (tool groups). */
+  reason?: string;
 }
 
 export class AllowlistEngine {
@@ -78,6 +81,11 @@ export class AllowlistEngine {
   evaluateDetailed(agentId: string, toolName: string): AllowlistEvaluation {
     const agent = this.agents[agentId];
     if (!agent) return { decision: 'default-deny', candidates: [] };
+    // Tools of an agent's services are decided by the tree, not by patterns.
+    if (agent.services !== undefined) {
+      const decided = decideTree(this.tree, agent, agentId, toolName);
+      if (decided) return decided;
+    }
 
     // Pure specificity: most specific matching pattern wins across all tiers.
     // Ties break deny > remembered allow > ask > allow. Remembered allow is an
@@ -143,6 +151,7 @@ function matchingPatterns(
  */
 function canNeedApproval(agent: AgentConfig): boolean {
   return (
+    agent.services !== undefined || // Tool groups ask unless told otherwise
     agent.ask.length > 0 ||
     (agent.events?.ask.length ?? 0) > 0 ||
     (agent.exec?.ask.length ?? 0) > 0 ||
