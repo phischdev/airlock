@@ -16,6 +16,8 @@ export function allowlistMiddleware(): Middleware {
 
     const decision = ctx.deps.allowlist.evaluate(ctx.agentId, ctx.toolName);
     if (decision === 'deny') {
+      // Why a tool group refuses a tool without a block ("not sorted into a level yet").
+      const reason = ctx.deps.allowlist.evaluateDetailed?.(ctx.agentId, ctx.toolName)?.reason;
       log.info({ agentId: ctx.agentId, toolName: ctx.toolName }, 'Tool call denied by allowlist');
       ctx.deps.auditLogger.log({
         agent_id: ctx.agentId,
@@ -26,7 +28,7 @@ export function allowlistMiddleware(): Middleware {
       });
       throw new ProtocolError(
         ProtocolErrorCode.InvalidRequest,
-        `Tool not available: ${ctx.toolName}`
+        `Tool not available: ${ctx.toolName}${reason ? ` (${reason})` : ''}`
       );
     }
 
