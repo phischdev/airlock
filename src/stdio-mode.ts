@@ -155,7 +155,7 @@ export async function runStdioMode(
   });
   await pool.initialize();
 
-  const allowlist = new AllowlistEngine(config.agents);
+  const allowlist = new AllowlistEngine(config.agents, config.tool_groups);
   const uploadStore = new UploadStore(config.uploads);
   let uploadApp: FastifyInstance | undefined;
   let uploadListenerSync: Promise<void> = Promise.resolve();
@@ -334,7 +334,7 @@ export async function runStdioMode(
     updateManagementRequestSecurity(newConfig, managementRequestSecurity);
     // Apply allowlist, registry agent/alias map, per-agent upload revocations, and event-stream
     // revocation immediately before waiting on slow provider-pool reconnects.
-    allowlist.reload(newConfig.agents);
+    allowlist.reload(newConfig.agents, newConfig.tool_groups);
     registry.reloadAgents(newConfig.agents, getProviderInstructions(newConfig.providers));
     uploadStore.reconcileAgents(newConfig.agents);
     if (!newConfig.uploads?.enabled) {

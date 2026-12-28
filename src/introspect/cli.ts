@@ -183,7 +183,7 @@ async function explainCommand(argv: string[]): Promise<CliResult> {
   if ('result' in loaded) return loaded.result(values.json);
 
   const explanation = explainAgentPermissions(loaded.rawConfig, positionals[0]);
-  const engine = new AllowlistEngine(loaded.config.agents);
+  const engine = new AllowlistEngine(loaded.config.agents, loaded.config.tool_groups);
   const expanded = values.expand
     ? await expandedDecisions(values.config ?? './airlock.yaml', explanation, engine)
     : undefined;
@@ -249,7 +249,7 @@ export function whoCan(
   match?: { pattern: string };
   note?: string;
 }[] {
-  const engine = new AllowlistEngine(config.agents);
+  const engine = new AllowlistEngine(config.agents, config.tool_groups);
   const compactCanonical = canonicalCompactToolName(query);
   const evalTarget = compactCanonical ?? query;
   return Object.keys(config.agents)

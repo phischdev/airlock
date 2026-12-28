@@ -125,6 +125,8 @@ export class ToolRegistry {
     if (generation !== this.refreshGeneration) return;
 
     this.cachedTools = tools;
+    // Patterns in tool groups and fallback levels are resolved against what is offered.
+    this.allowlist.tree?.setTools(tools);
     this.cachedInstructions = instructions;
     this.cachedCatalogSummary = summarizeCatalog(tools);
     log.info(

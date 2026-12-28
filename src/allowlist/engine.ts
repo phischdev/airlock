@@ -1,6 +1,8 @@
 import { bestSpecificity, specificity } from './pattern.js';
 import { isAirlockApprovalTool } from '../airlock/tools.js';
 import type { AgentConfig } from '../config/schema.js';
+import { ToolTree } from '../tool-groups/resolve.js';
+import type { ToolGroupsConfig } from '../tool-groups/schema.js';
 
 export type Decision = 'allow' | 'ask' | 'deny';
 export type DetailedDecision = Decision | 'default-deny';
@@ -18,10 +20,19 @@ export interface AllowlistEvaluation {
 }
 
 export class AllowlistEngine {
-  constructor(private agents: Record<string, AgentConfig>) {}
+  /** Services and levels for agents with `services`; the registry feeds it tools. */
+  readonly tree: ToolTree;
 
-  reload(agents: Record<string, AgentConfig>): void {
+  constructor(
+    private agents: Record<string, AgentConfig>,
+    toolGroups?: ToolGroupsConfig
+  ) {
+    this.tree = new ToolTree(toolGroups, agents);
+  }
+
+  reload(agents: Record<string, AgentConfig>, toolGroups?: ToolGroupsConfig): void {
     this.agents = agents;
+    this.tree.reload(toolGroups, agents);
   }
 
   hasAgent(agentId: string): boolean {
