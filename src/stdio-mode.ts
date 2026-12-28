@@ -115,7 +115,7 @@ export async function runStdioMode(
 
   const getConfig = () => activeConfig;
   hitlEngine = new HitlEngine(auditLogger, hitlProvider, config.approvals.timeout_ms, {
-    grants: createGrantStore(auditLogger, getConfig),
+    grants: createGrantStore(auditLogger, getConfig, () => allowlist.tree),
     ...engineOptionsFromConfig(config, getConfig),
   });
 

@@ -4,6 +4,7 @@ import type { Config } from '../config/loader.js';
 import type { HitlEngine } from './engine.js';
 import { serializeGrant } from './grant-api.js';
 import { RuleError, type RuleInput, type RuleWhat, type WhoNode } from './rules.js';
+import { compileTree } from '../tool-groups/tree.js';
 
 /** Create or replace a rule over several agents and namespaces, see rules.ts. */
 
@@ -23,6 +24,8 @@ const What = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('profile'), profile: name }),
   z.strictObject({ kind: z.literal('tool'), tool: name }),
   z.strictObject({ kind: z.literal('call') }),
+  // A tool-group node, `service` or `service:level`.
+  z.strictObject({ kind: z.literal('node'), node: name }),
 ]);
 const Body = z.strictObject({
   effect: z.enum(['allow', 'deny']),
@@ -40,6 +43,8 @@ export interface RuleCatalog {
   groups: Set<string>;
   profiles: Set<string>;
   tools: Set<string>;
+  /** Tool-group nodes (`service`, `service:level`). */
+  nodes?: Set<string>;
 }
 
 export function ruleCatalog(config: Config, offeredTools: string[]): RuleCatalog {
@@ -54,6 +59,12 @@ export function ruleCatalog(config: Config, offeredTools: string[]): RuleCatalog
     groups: new Set(Object.values(config.agents).flatMap((agent) => agent.groups ?? [])),
     profiles: new Set(Object.keys(config.profiles ?? {})),
     tools: new Set([...offeredTools, ...aliases]),
+    nodes: new Set(
+      (compileTree(config.tool_groups)?.services ?? []).flatMap((s) => [
+        s.id,
+        ...s.levels.map((l) => `${s.id}:${l.id}`),
+      ])
+    ),
   };
 }
 
@@ -84,6 +95,9 @@ export function parseRuleInput(raw: unknown, catalog: RuleCatalog): RuleInput {
     }
     if (node.kind === 'profile' && !catalog.profiles.has(node.profile)) {
       throw new RuleError(400, `unknown profile ${node.profile}`, 'what', i);
+    }
+    if (node.kind === 'node' && !catalog.nodes?.has(node.node)) {
+      throw new RuleError(400, `unknown node ${node.node}`, 'what', i);
     }
     if (node.kind === 'tool' && !catalog.tools.has(node.tool)) {
       throw new RuleError(400, `unknown tool ${node.tool}`, 'what', i);

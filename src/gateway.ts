@@ -145,7 +145,7 @@ export class Gateway {
       this.hitlProvider,
       this.config.approvals.timeout_ms,
       {
-        grants: createGrantStore(this.auditLogger, getConfig),
+        grants: createGrantStore(this.auditLogger, getConfig, () => this.allowlist?.tree),
         ...engineOptionsFromConfig(this.config, getConfig),
       }
     );
