@@ -336,9 +336,8 @@ curl -X POST http://localhost:4113/hitl/grants \
 
 Pass `"effect": "deny"` to create a block instead: covered calls are refused at once, without
 asking. A block has the same scope, session and expiry rules as an allow, is never used up, and also
-covers flagged (escalated) calls. When an allow and a block both cover a call, the block wins unless
-the allow is strictly narrower (session-bound before agent-wide, then `call`, `tool`, `profile`,
-`tier`/`provider`). Grants list their `effect` when it is `deny`.
+covers flagged (escalated) calls. A block always wins over an allow. It covers event subscriptions
+as well, polls and streams, and ends the open streams it covers. Grants list their `effect` when it is `deny`.
 
 The same routes are available to companion devices under `/mobile/approvals/decisions`,
 `/mobile/batches/:batch/decision` and `/mobile/grants`.

@@ -88,8 +88,8 @@ export function whatCovers(
 ): boolean {
   if (node.kind === 'call') return isExactCall(node, subject);
   if (node.kind === 'tool') return node.tool === subject.tool;
-  // Event subscriptions are only ever covered by their exact name (see GrantStore.covers).
-  if (subject.tool.startsWith('event:')) return false;
+  // Only a block covers an event subscription by more than its name (see GrantStore.covers).
+  if (subject.tool.startsWith('event:') && !forDeny) return false;
   if (node.kind === 'everything') return true;
   if (node.kind === 'node') {
     return r.nodeCovers?.(node.node, subject.agentId, subject.tool, forDeny) ?? false;

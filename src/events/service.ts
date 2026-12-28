@@ -5,7 +5,8 @@ import type { AuditLogger } from '../audit/logger.js';
 import type { AgentConfig } from '../config/schema.js';
 import type { HitlBatcher } from '../hitl/batcher.js';
 import type { HitlEngine } from '../hitl/engine.js';
-import { fingerprintCall, type ApprovalSubject } from '../hitl/grants.js';
+import { blockMessage } from '../hitl/block-message.js';
+import { fingerprintCall, type ApprovalSubject, type Grant } from '../hitl/grants.js';
 import { evaluateArgPolicy } from '../middleware/core/arg-policy.js';
 import { generateId } from '../util/id.js';
 import { stableStringify } from '../util/stable-json.js';
@@ -100,6 +101,31 @@ export interface EventRequestContext {
   notify: (notification: Notification) => Promise<void>;
 }
 
+interface EventSubscription {
+  agentId: string;
+  sessionId?: string;
+  eventName: string;
+  args: Record<string, unknown>;
+}
+
+function approvalArgsFor(args: Record<string, unknown>, mode: 'poll' | 'push') {
+  return { delivery: mode, arguments: args };
+}
+
+/** What grants and blocks are matched against for a subscription. */
+function eventSubject(sub: EventSubscription, mode: 'poll' | 'push'): ApprovalSubject {
+  const tool = `event:${sub.eventName}`;
+  return {
+    agentId: sub.agentId,
+    tool,
+    fingerprint: fingerprintCall(tool, approvalArgsFor(sub.args, mode)),
+    provider: providerIdForTool(sub.eventName),
+    tier: 'read',
+    escalated: false,
+    ...(sub.sessionId ? { sessionId: sub.sessionId } : {}),
+  };
+}
+
 /**
  * Policy-enforcing, payload-inspecting, audit-logging SEP-3415 Events proxy service.
  */
@@ -114,7 +140,11 @@ export class EventService {
   private readonly inFlightLeaseTokens = new Set<string>();
   private policyGeneration = 0;
 
-  constructor(private readonly deps: EventServiceDeps) {}
+  constructor(private readonly deps: EventServiceDeps) {
+    deps.hitlEngine.onBlock?.(() => {
+      void deps.streamManager.revokeDisallowed((stream) => this.blockError(stream, 'push'));
+    });
+  }
 
   /**
    * Whether `io.modelcontextprotocol/events` should be advertised for this agent.
@@ -258,6 +288,10 @@ export class EventService {
         this.inFlightLeaseTokens.delete(consumedLeaseToken);
       }
     }
+
+    // A block may have come while the upstream poll was in flight. The lease stays: once the block
+    // is over, the same cursor fetches these events again.
+    this.refuseIfBlocked(ctx, callId, params.name, args, 'poll');
 
     // Re-check live policy if a config/catalog reload occurred while the upstream poll was in flight.
     if (this.policyGeneration !== genBeforeUpstream) {
@@ -422,6 +456,7 @@ export class EventService {
       this.deps.streamManager.reserve({
         id: callId,
         agentId: ctx.agentId,
+        ...(ctx.downstreamSessionId ? { sessionId: ctx.downstreamSessionId } : {}),
         eventName: params.name,
         args,
         approved: wasApproved,
@@ -475,22 +510,32 @@ export class EventService {
           },
           onEvent: async (occurrence) => {
             if (terminatedByGateway || streamAbort.signal.aborted) return;
-            if (this.policyGeneration !== lastCheckedGen) {
+            // Checked per event as well, for a block that another process stored.
+            let revocation = this.blockError(
+              {
+                agentId: ctx.agentId,
+                sessionId: ctx.downstreamSessionId,
+                eventName: params.name,
+                args,
+              },
+              'push'
+            );
+            if (!revocation && this.policyGeneration !== lastCheckedGen) {
               lastCheckedGen = this.policyGeneration;
-              const revocation = this.checkLiveAccess(
+              revocation = this.checkLiveAccess(
                 ctx.agentId,
                 params.name,
                 args,
                 'push',
                 wasApproved
               );
-              if (revocation) {
-                terminatedByGateway = true;
-                await emitDownstream(EVENT_NOTIFICATIONS.terminated, { error: revocation });
-                streamAbort.abort();
-                await upstreamHandle?.close();
-                return;
-              }
+            }
+            if (revocation) {
+              terminatedByGateway = true;
+              await emitDownstream(EVENT_NOTIFICATIONS.terminated, { error: revocation });
+              streamAbort.abort();
+              await upstreamHandle?.close();
+              return;
             }
             const liveAgentConfig = this.deps.getAgentConfig(ctx.agentId) ?? ctx.agentConfig;
             const liveRegistered = this.deps.registry.getByName(params.name) ?? registered;
@@ -687,9 +732,55 @@ export class EventService {
       }
     }
 
-    await this.deps.streamManager.revokeDisallowed(({ agentId, eventName, args, approved }) =>
-      this.checkLiveAccess(agentId, eventName, args, 'push', approved)
+    // Blocks too: a reload can change which agents and events a rule covers.
+    await this.deps.streamManager.revokeDisallowed(
+      (stream) =>
+        this.blockError(stream, 'push') ??
+        this.checkLiveAccess(stream.agentId, stream.eventName, stream.args, 'push', stream.approved)
     );
+  }
+
+  /** The block covering a subscription. It wins over every allow, as it does for tool calls. */
+  private findBlock(sub: EventSubscription, mode: 'poll' | 'push'): Grant | undefined {
+    const { hitlEngine } = this.deps;
+    if (!hitlEngine.hasBlocks?.()) return undefined;
+    return hitlEngine.findDenyGrant(eventSubject(sub, mode));
+  }
+
+  private blockError(
+    sub: EventSubscription,
+    mode: 'poll' | 'push'
+  ): EventStreamErrorObject | undefined {
+    const block = this.findBlock(sub, mode);
+    if (!block) return undefined;
+    return {
+      code: EVENTS_ERROR_CODES.Forbidden,
+      message: blockMessage(block),
+      data: { reason: 'Blocked by the operator' },
+    };
+  }
+
+  private refuseIfBlocked(
+    ctx: EventRequestContext,
+    callId: string,
+    eventName: string,
+    args: Record<string, unknown>,
+    mode: 'poll' | 'push'
+  ): void {
+    const sub = { agentId: ctx.agentId, sessionId: ctx.downstreamSessionId, eventName, args };
+    const block = this.findBlock(sub, mode);
+    if (!block) return;
+    this.deps.auditLogger.log({
+      agent_id: ctx.agentId,
+      request_id: callId,
+      tool: `event:${eventName}`,
+      args: JSON.stringify(args),
+      result: 'hitl_denied',
+      hitl_code: `rule:${block.id}`,
+    });
+    throw createEventsError(EVENTS_ERROR_CODES.Forbidden, blockMessage(block), {
+      reason: 'Blocked by the operator',
+    });
   }
 
   private withLiveAgentConfig(ctx: EventRequestContext): EventRequestContext {
@@ -844,6 +935,8 @@ export class EventService {
       }
     }
 
+    this.refuseIfBlocked(ctx, callId, eventName, args, mode);
+
     return { registered, decision };
   }
 
@@ -935,16 +1028,11 @@ export class EventService {
   ): Promise<EventApprovalResult> {
     const { hitlEngine, hitlBatcher, auditLogger } = this.deps;
     const approvalTarget = `event:${eventName}`;
-    const approvalArgs = { delivery: mode, arguments: args };
-    const subject: ApprovalSubject = {
-      agentId: ctx.agentId,
-      tool: approvalTarget,
-      fingerprint: fingerprintCall(approvalTarget, approvalArgs),
-      provider: providerIdForTool(eventName),
-      tier: 'read',
-      escalated: false,
-      ...(ctx.downstreamSessionId ? { sessionId: ctx.downstreamSessionId } : {}),
-    };
+    const approvalArgs = approvalArgsFor(args, mode);
+    const subject = eventSubject(
+      { agentId: ctx.agentId, sessionId: ctx.downstreamSessionId, eventName, args },
+      mode
+    );
 
     const grant = hitlEngine.consumeGrant(subject);
     if (grant) {
@@ -1016,6 +1104,8 @@ export class EventService {
     }
 
     if (result === 'denied') {
+      // Denied by a new block: say how long it holds.
+      this.refuseIfBlocked(ctx, callId, eventName, args, mode);
       auditLogger.log({
         agent_id: ctx.agentId,
         request_id: callId,
