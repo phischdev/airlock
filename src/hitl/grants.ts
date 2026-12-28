@@ -118,13 +118,15 @@ export interface ApprovalSubject {
 /** An operator's request to turn an approval into a grant. */
 export interface GrantSpec {
   /** `call` = this exact call (same tool, same arguments) again, e.g. for 15 minutes. */
-  scope: 'call' | 'tool' | 'tier' | 'provider' | 'profile';
+  scope: 'call' | 'tool' | 'tier' | 'provider' | 'profile' | 'node';
   /** For scope=tier: which tier to cover (default: the request's own tier, capped at write). */
   tier?: 'read' | 'write';
   /** For scope=tier: limit to the request's provider (default true). */
   sameProvider?: boolean;
   /** For scope=profile: the profile name. */
   profile?: string;
+  /** For scope=node, a tool-group node (`service` or `service:level`). */
+  node?: string;
   durationMs?: number;
   maxUses?: number;
   /** Bind the grant to the requesting MCP session only. */
@@ -155,6 +157,8 @@ export interface GrantStoreOptions {
   profileCovers?: (profile: string, tool: string) => boolean;
   /** Whether an agent's config lists it in a group. */
   groupCovers?: (group: string, agentId: string) => boolean;
+  /** Whether a tool-group node covers the tool; allows follow `includes`, blocks not. */
+  nodeCovers?: (node: string, agentId: string, tool: string, forDeny: boolean) => boolean;
   now?: () => number;
 }
 
@@ -185,6 +189,11 @@ export class GrantStore {
     private options: GrantStoreOptions = {}
   ) {
     this.now = options.now ?? Date.now;
+  }
+
+  /** Whether a tool-group node covers a tool for an agent (allow follows includes). */
+  nodeCovers(node: string, agentId: string, tool: string, forDeny: boolean): boolean {
+    return this.options.nodeCovers?.(node, agentId, tool, forDeny) ?? false;
   }
 
   setProfileResolver(profileCovers: (profile: string, tool: string) => boolean): void {
@@ -428,7 +437,7 @@ export class GrantStore {
     // A block may cover escalated calls; only an allow must not widen past a check.
     if ((subject.escalated || subject.exactOnly) && !forDeny) return false;
     if (scope.kind === 'any') {
-      return scope.any.some((node) => whatCovers(node, subject, this.options));
+      return scope.any.some((node) => whatCovers(node, subject, this.options, forDeny));
     }
     // Event subscriptions (`event:<provider>/<name>`) must never be implicitly authorized by
     // tool-level provider, tier, or profile grants — only an exact `call` or exact `tool` grant

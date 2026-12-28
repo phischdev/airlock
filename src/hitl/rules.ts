@@ -16,6 +16,8 @@ export type WhatNode =
   | { kind: 'everything' }
   | { kind: 'profile'; profile: string }
   | { kind: 'tool'; tool: string }
+  /** A tool-group node, `service` or `service:level` (see src/tool-groups). */
+  | { kind: 'node'; node: string }
   | CallNode;
 
 /**
@@ -53,6 +55,8 @@ export const RULE_AGENT_ID = '*';
 
 export interface RuleResolvers {
   profileCovers?: (profile: string, tool: string) => boolean;
+  /** An allow follows `includes`, a block (`forDeny`) does not. */
+  nodeCovers?: (node: string, agentId: string, tool: string, forDeny: boolean) => boolean;
   groupCovers?: (group: string, agentId: string) => boolean;
 }
 
@@ -76,12 +80,20 @@ export function whoCovers(node: WhoNode, subject: ApprovalSubject, r: RuleResolv
   return node.kind !== 'session' || node.session === subject.sessionId;
 }
 
-export function whatCovers(node: WhatNode, subject: ApprovalSubject, r: RuleResolvers): boolean {
+export function whatCovers(
+  node: WhatNode,
+  subject: ApprovalSubject,
+  r: RuleResolvers,
+  forDeny = false
+): boolean {
   if (node.kind === 'call') return isExactCall(node, subject);
   if (node.kind === 'tool') return node.tool === subject.tool;
   // Event subscriptions are only ever covered by their exact name (see GrantStore.covers).
   if (subject.tool.startsWith('event:')) return false;
   if (node.kind === 'everything') return true;
+  if (node.kind === 'node') {
+    return r.nodeCovers?.(node.node, subject.agentId, subject.tool, forDeny) ?? false;
+  }
   return node.kind === 'profile' && (r.profileCovers?.(node.profile, subject.tool) ?? false);
 }
 
@@ -97,9 +109,11 @@ export function describeWhat(nodes: WhatNode[]): string {
       ? 'everything'
       : n.kind === 'profile'
         ? n.profile
-        : n.kind === 'call'
-          ? `one ${n.tool} call`
-          : n.tool
+        : n.kind === 'node'
+          ? n.node
+          : n.kind === 'call'
+            ? `one ${n.tool} call`
+            : n.tool
   );
   const more = names.length - LABEL_NODES;
   return names.slice(0, LABEL_NODES).join(', ') + (more > 0 ? ` and ${more} more` : '');

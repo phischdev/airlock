@@ -5,6 +5,8 @@ import { childLogger } from '../util/logger.js';
 import type { HitlBatcher } from './batcher.js';
 import type { HitlEngine, HitlEngineOptions } from './engine.js';
 import { GrantStore } from './grants.js';
+import { nodeCoversTool } from '../tool-groups/covers.js';
+import type { ToolTree } from '../tool-groups/resolve.js';
 import type { HitlProvider } from './providers/types.js';
 
 const log = childLogger('hitl-runtime');
@@ -25,10 +27,17 @@ export function profilesForTool(config: Config, tool: string): string[] {
     .sort();
 }
 
-export function createGrantStore(auditLogger: AuditLogger, getConfig: () => Config): GrantStore {
+export function createGrantStore(
+  auditLogger: AuditLogger,
+  getConfig: () => Config,
+  getTree: () => ToolTree | undefined = () => undefined
+): GrantStore {
   return new GrantStore(auditLogger, {
     profileCovers: (profile, tool) => profileCoversTool(getConfig(), profile, tool),
     groupCovers: (group, agentId) => getConfig().agents[agentId]?.groups?.includes(group) ?? false,
+    // Tool-group nodes in rules.
+    nodeCovers: (node, agentId, tool, forDeny) =>
+      nodeCoversTool(getTree(), node, agentId, tool, forDeny),
   });
 }
 
