@@ -437,6 +437,7 @@ export class HitlEngine implements ApprovalApi {
     tier?: string;
     provider?: string;
     escalated?: boolean;
+    exactOnly?: boolean;
     escalationReason?: string;
     session?: string;
     sessionId?: string;
@@ -464,6 +465,8 @@ export class HitlEngine implements ApprovalApi {
           ? { tier: r.subject.tier, provider: r.subject.provider, escalated: r.subject.escalated }
           : {}),
         ...(r.subject?.sessionLabel ? { session: r.subject.sessionLabel } : {}),
+        // No allow broader than this call, see ApprovalSubject.
+        ...(r.subject?.exactOnly ? { exactOnly: true } : {}),
         // What a session node of a rule has to name.
         ...(r.subject?.sessionId ? { sessionId: r.subject.sessionId } : {}),
         ...(r.escalationReason ? { escalationReason: r.escalationReason } : {}),
@@ -585,8 +588,9 @@ export class HitlEngine implements ApprovalApi {
       expiresAt: new Date(Date.now() + input.durationMs).toISOString(),
       ...(deny ? { effect: 'deny' as const } : {}),
     });
-    // The operator saw this exact call, so `escalated` does not stand in the way here.
-    if (req?.subject && !this.grants.covers(rule, req.subject, true)) {
+    // The operator saw this exact call, so `escalated` does not stand in the way here. `exactOnly`
+    // does: such a rule would never cover the call again.
+    if (req?.subject && !this.grants.covers(rule, req.subject, deny || !req.subject.exactOnly)) {
       throw new RuleError(400, 'the rule does not cover the request', 'request');
     }
     if (!this.grants.add(rule, input.replaces)) {
@@ -889,6 +893,9 @@ export class HitlEngine implements ApprovalApi {
         'This call was flagged for review by a security check; it cannot be widened into a grant'
       );
     }
+    if (subject.exactOnly && !forDeny && spec.scope !== 'call') {
+      throw new GrantSpecError('This tool can only be allowed for exactly this call');
+    }
     const isEventSubject = subject.tool.startsWith('event:');
     if (isEventSubject && spec.scope !== 'tool') {
       throw new GrantSpecError(
@@ -926,7 +933,7 @@ export class HitlEngine implements ApprovalApi {
 
   private grantOptionsFor(req: PendingRequest): GrantOption[] {
     const subject = req.subject;
-    if (req.kind !== 'call' || !subject || subject.escalated) return [];
+    if (req.kind !== 'call' || !subject || subject.escalated || subject.exactOnly) return [];
     const options: GrantOption[] = [{ scope: 'tool', label: `Allow ${subject.tool}` }];
     if (subject.tool.startsWith('event:')) {
       return options;

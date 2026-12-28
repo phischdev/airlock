@@ -3,7 +3,12 @@ import { ResourceNotFoundError } from '@modelcontextprotocol/server';
 import type { ReadResourceResult, Resource, Tool } from '@modelcontextprotocol/server';
 import type { BackendAdapter } from '../backend/types.js';
 import type { AllowlistEngine, Decision } from '../allowlist/engine.js';
-import type { AgentConfig, ProviderInstructionsConfig, ToolOverride } from '../config/schema.js';
+import type {
+  AgentConfig,
+  ApprovalReceiptConfig,
+  ProviderInstructionsConfig,
+  ToolOverride,
+} from '../config/schema.js';
 import {
   composeToolDescription,
   sanitizeInstructions,
@@ -253,6 +258,19 @@ export class ToolRegistry {
     }
 
     throw new Error(`Unknown tool: ${resolvedName}`);
+  }
+
+  /** The provider tool behind a name, and the receipt its provider gets, if any. */
+  receiptTarget(
+    namespacedName: string,
+    agentId: string
+  ): { tool: string; receipt?: ApprovalReceiptConfig } {
+    const tool = this.resolveToolName(namespacedName, agentId);
+    const adapter = this.adapters.find((a) => {
+      const prefix = getAdapterPrefix(a);
+      return prefix && tool.startsWith(prefix);
+    });
+    return { tool, ...(adapter?.approvalReceipt ? { receipt: adapter.approvalReceipt } : {}) };
   }
 
   /**

@@ -1,8 +1,11 @@
 import type { ReadResourceResult, Tool } from '@modelcontextprotocol/server';
+import type { ApprovalReceiptConfig } from '../config/schema.js';
 import type { ToolCall, ToolResult } from '../types.js';
 
 export interface BackendAdapter {
   readonly id: string;
+  /** Set if this provider gets a receipt with every approved call. */
+  readonly approvalReceipt?: ApprovalReceiptConfig;
   listTools(): Promise<Tool[]>;
   call(toolCall: ToolCall): Promise<ToolResult>;
   stop(): Promise<void>;

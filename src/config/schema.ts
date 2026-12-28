@@ -113,6 +113,19 @@ const CredentialProbeFields = {
 };
 
 /**
+ * This provider calls back through Airlock as `agent`. With every approved call it
+ * gets a one-time receipt for `tools` (provider tool names, no aliases), see hitl/receipts.ts.
+ */
+export const ApprovalReceiptConfig = z
+  .object({ agent: z.string().min(1), tools: z.array(z.string().min(1)).min(1) })
+  .strict();
+export type ApprovalReceiptConfig = z.infer<typeof ApprovalReceiptConfig>;
+
+const ApprovalReceiptFields = {
+  approval_receipt: ApprovalReceiptConfig.optional(),
+};
+
+/**
  * OAuth2 client-credentials grant — the gateway authenticates as the APPLICATION, with no user in
  * the loop and no browser flow. Use it for provider-side bot/service identities: actions land as
  * the app rather than as whoever last authorized it, which is what makes an autonomous agent's
@@ -163,6 +176,7 @@ export const McpServerConfig = z.discriminatedUnion('type', [
       ...CredentialProbeFields,
       ...McpAppsFields,
       ...ForwardMetaFields,
+      ...ApprovalReceiptFields,
     })
     .strict(),
   z
@@ -175,6 +189,7 @@ export const McpServerConfig = z.discriminatedUnion('type', [
       ...CredentialProbeFields,
       ...McpAppsFields,
       ...ForwardMetaFields,
+      ...ApprovalReceiptFields,
     })
     .strict(),
   z
@@ -224,6 +239,7 @@ export const McpServerConfig = z.discriminatedUnion('type', [
       ...CredentialProbeFields,
       ...McpAppsFields,
       ...ForwardMetaFields,
+      ...ApprovalReceiptFields,
     })
     .strict(),
 ]);

@@ -103,6 +103,11 @@ export interface ApprovalSubject {
    */
   escalated: boolean;
   /**
+   * The provider acts on receipts (see receipts.ts), so an approval of this call opens
+   * more than the call itself. Only an approval of exactly this call covers it, no broader allow.
+   */
+  exactOnly?: boolean;
+  /**
    * True when an execution-time content detector escalated a call carrying staged upload content
    * that was not visible during `request_approval` planning. Pre-approved `plan` grants must not
    * satisfy such a call; a fresh approval showing the detector reason is required.
@@ -421,7 +426,7 @@ export class GrantStore {
     // An exact call inside a rule counts like a `call` grant, escalated or not.
     if (scope.kind === 'any' && scope.any.some((node) => isExactCall(node, subject))) return true;
     // A block may cover escalated calls; only an allow must not widen past a check.
-    if (subject.escalated && !forDeny) return false;
+    if ((subject.escalated || subject.exactOnly) && !forDeny) return false;
     if (scope.kind === 'any') {
       return scope.any.some((node) => whatCovers(node, subject, this.options));
     }

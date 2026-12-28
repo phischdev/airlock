@@ -126,6 +126,7 @@ describe('audit paging', () => {
     expect(Object.keys(res.body[0]).sort()).toEqual([
       'agent_id',
       'args',
+      'covered_by',
       'duration_ms',
       'error',
       'hitl_code',

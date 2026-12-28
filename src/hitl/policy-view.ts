@@ -22,6 +22,8 @@ export interface PolicyViewTool {
   alias_of?: string;
   /** Whether a provider currently offers the tool (for an alias: the tool behind it). */
   available: boolean;
+  /** Only a rule for one exact call allows it; broader allows (even `everything`) do not. */
+  exactOnly: boolean;
   /** Profiles whose allow/ask lists cover the name. */
   profiles: string[];
   /**
@@ -64,6 +66,7 @@ function baseRule(
 /** Every tool a provider offers and every alias, with the decision each agent gets for it. */
 export function buildPolicyView(deps: PolicyViewDeps): PolicyView {
   const { config, allowlist, registry } = deps;
+  const providers = (config.providers ?? {}) as Record<string, { approval_receipt?: unknown }>;
   const offered = new Set(registry.getAllTools().map((t) => t.name));
   const aliasOf = aliases(config);
   const agents = Object.keys(config.agents).sort();
@@ -74,6 +77,7 @@ export function buildPolicyView(deps: PolicyViewDeps): PolicyView {
       name,
       ...(target ? { alias_of: target } : {}),
       available: offered.has(target ?? name),
+      exactOnly: Boolean(providers[(target ?? name).split('/')[0]]?.approval_receipt),
       profiles: profilesForTool(config, name),
       agents: Object.fromEntries(
         agents.map((agentId) => [agentId, { base: baseRule(allowlist, agentId, name) }])

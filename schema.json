@@ -127,6 +127,28 @@
                   },
                   "forward_meta": {
                     "type": "boolean"
+                  },
+                  "approval_receipt": {
+                    "type": "object",
+                    "properties": {
+                      "agent": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "tools": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "agent",
+                      "tools"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -212,6 +234,28 @@
                   },
                   "forward_meta": {
                     "type": "boolean"
+                  },
+                  "approval_receipt": {
+                    "type": "object",
+                    "properties": {
+                      "agent": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "tools": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "agent",
+                      "tools"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -379,6 +423,28 @@
                   },
                   "forward_meta": {
                     "type": "boolean"
+                  },
+                  "approval_receipt": {
+                    "type": "object",
+                    "properties": {
+                      "agent": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "tools": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "required": [
+                      "agent",
+                      "tools"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
