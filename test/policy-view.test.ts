@@ -41,6 +41,14 @@ describe('policy view', () => {
     ]);
   });
 
+  it('marks tools that only a rule for one exact call can allow', () => {
+    const exact = () => view().tools.map((t) => t.exactOnly);
+    expect(exact()).toEqual([false, false, false, false]);
+    config.providers = { up: { approval_receipt: { agent: 'mac', tools: ['x/y'] } } } as never;
+    expect(exact()).toEqual([true, true, true, true]);
+    delete (config as { providers?: unknown }).providers;
+  });
+
   it('gives the configured decision per agent, from the allowlist engine', () => {
     expect(Object.fromEntries(view().tools.map((t) => [t.name, t.agents]))).toEqual({
       'tv/install-app': { 'agent-a': { base: 'ask' }, mac: { base: 'ask' } },

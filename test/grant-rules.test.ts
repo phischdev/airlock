@@ -604,6 +604,70 @@ describe('a rule for exactly this call', () => {
   });
 });
 
+describe('tools whose approval opens more than the call (exactOnly)', () => {
+  const tool = 'mail/read:get';
+  const s = (agentId = 'agent-a', a = { entry: 'x' }) =>
+    subject(agentId, tool, { fingerprint: fingerprintCall(tool, a), exactOnly: true });
+  const open = () =>
+    engine.create({ agentId: 'agent-a', tool, args: { entry: 'x' }, kind: 'call', subject: s() });
+  const who = [
+    { kind: 'agent', agent: 'agent-a' },
+    { kind: 'group', group: 'agent-a' },
+    { kind: 'everyone' },
+  ];
+  const broad = [
+    { kind: 'everything' },
+    { kind: 'profile', profile: 'ns:mail/read' },
+    { kind: 'tool', tool },
+  ];
+
+  it.each(who.flatMap((w) => broad.map((b) => [w, b])))(
+    '%j with %j: an allow does not cover it, a block does',
+    async (w, b) => {
+      const post = await api();
+      const t = open();
+      const res = await post(rule({ who: [w], what: [b] }));
+      expect([res.status, res.body.approved]).toEqual([200, []]);
+      expect(engine.consumeGrant(s())).toBeUndefined();
+      // Other tools are covered as always.
+      expect(engine.consumeGrant(subject('agent-a', tool))).toBeDefined();
+      // Made from the request itself it is refused, instead of never holding again.
+      const from = await post(rule({ who: [w], what: [b], request: t.id }));
+      expect([from.status, from.body.field]).toEqual([400, 'request']);
+      const block = await post(rule({ effect: 'deny', who: [w], what: [b], request: t.id }));
+      expect(block.body.denied).toEqual([t.id]);
+      expect(engine.findDenyGrant(s())).toBeDefined();
+    }
+  );
+
+  it.each(who)('%j with exactly this call covers it', async (w) => {
+    const post = await api();
+    const t = open();
+    expect(engine.getPending()[0]).toMatchObject({ exactOnly: true });
+    expect(engine.getPending()[0]).not.toHaveProperty('grantOptions');
+    const res = await post(rule({ who: [w], what: [{ kind: 'call' }], request: t.id }));
+    expect(res.body.approved).toEqual([t.id]);
+    expect(engine.consumeGrant(s())).toBeDefined();
+    expect(engine.consumeGrant(s('agent-a', { entry: 'y' }))).toBeUndefined();
+  });
+
+  it('older grants: broad ones no longer cover it, the exact call with a duration does', () => {
+    for (const scope of [
+      { kind: 'tool', tool },
+      { kind: 'provider', provider: 'mail' },
+      { kind: 'profile', profile: 'ns:mail/read' },
+    ] as const) {
+      engine.createOperatorGrant({ agentId: 'agent-a', scope });
+    }
+    expect(engine.consumeGrant(s())).toBeUndefined();
+    const t = open();
+    expect(() => engine.approve(t.id, { grant: { scope: 'tool' } })).toThrow('exactly this call');
+    expect(engine.hasPending(t.id)).toBe(true);
+    engine.approve(t.id, { grant: { scope: 'call', durationMs: MIN } });
+    expect(engine.consumeGrant(s())?.scope.kind).toBe('call');
+  });
+});
+
 describe('groups in the config', () => {
   it('accepts plain group names only', () => {
     expect(AgentConfig.parse({ groups: ['agent-a'] }).groups).toEqual(['agent-a']);

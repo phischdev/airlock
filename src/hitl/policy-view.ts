@@ -1,6 +1,9 @@
 import type { AllowlistEngine, Decision } from '../allowlist/engine.js';
 import type { Config } from '../config/loader.js';
+import type { ApprovalReceiptConfig } from '../config/schema.js';
 import type { ToolRegistry } from '../registry/registry.js';
+import { providerIdForTool } from '../util/tool-name.js';
+import { receiptScope } from './receipts.js';
 import { profilesForTool } from './runtime.js';
 
 /**
@@ -22,6 +25,8 @@ export interface PolicyViewTool {
   alias_of?: string;
   /** Whether a provider currently offers the tool (for an alias: the tool behind it). */
   available: boolean;
+  /** Only a rule for one exact call allows it; broader allows (even `everything`) do not. */
+  exactOnly: boolean;
   /** Profiles whose allow/ask lists cover the name. */
   profiles: string[];
   /**
@@ -61,6 +66,13 @@ function baseRule(
   return candidates.some((c) => c.source !== 'deny') ? 'deny' : 'none';
 }
 
+function exactOnly(config: Config, tool: string, offered: ReadonlySet<string>): boolean {
+  const provider = config.providers?.[providerIdForTool(tool)] as
+    | { approval_receipt?: ApprovalReceiptConfig }
+    | undefined;
+  return receiptScope(provider?.approval_receipt, tool, offered).exactOnly;
+}
+
 /** Every tool a provider offers and every alias, with the decision each agent gets for it. */
 export function buildPolicyView(deps: PolicyViewDeps): PolicyView {
   const { config, allowlist, registry } = deps;
@@ -74,6 +86,7 @@ export function buildPolicyView(deps: PolicyViewDeps): PolicyView {
       name,
       ...(target ? { alias_of: target } : {}),
       available: offered.has(target ?? name),
+      exactOnly: exactOnly(config, target ?? name, offered),
       profiles: profilesForTool(config, name),
       agents: Object.fromEntries(
         agents.map((agentId) => [agentId, { base: baseRule(allowlist, agentId, name) }])

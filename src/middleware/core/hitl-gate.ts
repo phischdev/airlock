@@ -68,6 +68,9 @@ export function approvalSubjectFor(ctx: ToolCallContext): ApprovalSubject {
     ...(typeof sessionId === 'string' ? { sessionId } : {}),
     ...(typeof ctx.meta.sessionLabel === 'string' ? { sessionLabel: ctx.meta.sessionLabel } : {}),
     escalated: ctx.meta.needsApproval === true,
+    ...(ctx.deps.registry.receiptTarget?.(ctx.toolName, ctx.agentId).exactOnly
+      ? { exactOnly: true }
+      : {}),
     ...(detectorEscalated ? { detectorEscalated: true } : {}),
   };
 }
@@ -279,6 +282,7 @@ export function hitlGateMiddleware(): Middleware {
       return errorResponse(`${error}. Nothing was executed.`);
     }
 
+    ctx.meta.approvalTicketId = ticket.id;
     return next();
   };
 }

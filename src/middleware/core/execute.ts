@@ -2,6 +2,9 @@ import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { Middleware, ToolCallContext, ToolCallResponse } from '../types.js';
 import { serializeAuditArgs } from '../audit-args.js';
 import { resultText } from '../response.js';
+import { APPROVED_CALL_INTERNAL_META_KEY, RECEIPT_ID_META_KEY } from '../../backend/mcp-adapter.js';
+import { RECEIPT_META_KEY, issueReceipt, redeemReceipt } from '../../hitl/receipts.js';
+import { isRecord } from '../../util/is-record.js';
 import { resolveLimits } from '../../transport/session-limiter.js';
 
 // Concurrently EXECUTING calls per agent. This middleware runs AFTER hitl-gate, so a call parked
@@ -25,6 +28,42 @@ export function markDispatched(ctx: ToolCallContext): void {
 /** Whether this call got past every gate and was handed to the downstream. */
 export function wasDispatched(ctx: ToolCallContext): boolean {
   return dispatchedCalls.has(ctx);
+}
+
+/**
+ * Redeem the receipt this call came with, and issue one if the operator approved this
+ * call and its provider is configured for it. A call the config merely allows never gets one.
+ */
+function handleReceipts(ctx: ToolCallContext): {
+  meta: Record<string, unknown>;
+  parent: { covered_by?: string };
+  close: () => void;
+} {
+  const target = ctx.deps.registry.receiptTarget?.(ctx.toolName, ctx.agentId);
+  if (!target) return { meta: {}, parent: {}, close: () => {} };
+  const requestMeta = ctx.meta.mcpRequestMeta;
+  const covering = redeemReceipt(
+    isRecord(requestMeta) ? requestMeta[RECEIPT_META_KEY] : undefined,
+    { agent: ctx.agentId, tool: target.tool }
+  );
+  const approved = ctx.meta.approvalGrantId ?? ctx.meta.approvalTicketId;
+  const issued =
+    approved && target.receipt
+      ? issueReceipt({
+          call: { agent: ctx.agentId, tool: target.tool, args: ctx.args },
+          callId: ctx.callId,
+          config: target.receipt,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        })
+      : undefined;
+  return {
+    meta: {
+      ...(covering ? { [APPROVED_CALL_INTERNAL_META_KEY]: covering.call } : {}),
+      ...(issued ? { [RECEIPT_ID_META_KEY]: issued.id } : {}),
+    },
+    parent: covering ? { covered_by: covering.callId } : {},
+    close: () => issued?.close(),
+  };
 }
 
 export function executeMiddleware(): Middleware {
@@ -76,6 +115,7 @@ export function executeMiddleware(): Middleware {
     }
     executing.set(ctx.agentId, inFlight + 1);
     markDispatched(ctx);
+    const receipts = handleReceipts(ctx);
 
     // Last checkpoint before handing off to the downstream. If the downstream hangs, THIS is the
     // final row for the request_id — a 'dispatched' with no matching terminal row means the call is
@@ -86,11 +126,18 @@ export function executeMiddleware(): Middleware {
       tool: ctx.toolName,
       args: serializeAuditArgs(ctx.args, ctx.meta),
       result: 'dispatched',
+      ...receipts.parent,
     });
 
     try {
       const callResult = await withExecutionTimeout(
-        registry.call(ctx.toolName, ctx.args, ctx.agentId, ctx.meta, ctx.signal),
+        registry.call(
+          ctx.toolName,
+          ctx.args,
+          ctx.agentId,
+          { ...ctx.meta, ...receipts.meta },
+          ctx.signal
+        ),
         limits.callExecutionTimeoutMs,
         ctx.toolName
       );
@@ -103,6 +150,7 @@ export function executeMiddleware(): Middleware {
         args: serializeAuditArgs(ctx.args, ctx.meta),
         result: 'success',
         duration_ms: duration,
+        ...receipts.parent,
       });
 
       return {
@@ -125,11 +173,13 @@ export function executeMiddleware(): Middleware {
         result: 'error',
         error,
         duration_ms: duration,
+        ...receipts.parent,
       });
       // Preserve an already-typed McpError (e.g. the execution timeout) instead of masking it.
       if (!ctx.reviewTarget && err instanceof ProtocolError) throw err;
       throw new ProtocolError(ProtocolErrorCode.InternalError, error);
     } finally {
+      receipts.close();
       const n = (executing.get(ctx.agentId) ?? 1) - 1;
       if (n <= 0) executing.delete(ctx.agentId);
       else executing.set(ctx.agentId, n);

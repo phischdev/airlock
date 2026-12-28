@@ -93,6 +93,7 @@ providers:
 | `credential_probe`              | `stdio`, `sse`, `http` | —          | Read-only call that proves the credential works (see below)                                                   |
 | `mcp_apps`                      | `stdio`, `sse`, `http` | `false`    | Proxy the provider's MCP Apps inline views ([details](../concepts/providers-and-tools.md#mcp-apps-inline-ui)) |
 | `forward_meta`                  | `stdio`, `sse`, `http` | `true`     | `false` drops agent-supplied `_meta` from tool calls (see below)                                              |
+| `approval_receipt`              | `stdio`, `sse`, `http` | —          | One-time receipt for a follow-up call the provider makes itself (see below)                                   |
 
 Built-ins can be written as the bare string `builtin` or as `{ type: builtin, enabled: false }`.
 
@@ -105,6 +106,39 @@ supplied. Keys it sets itself are still sent: `agentId`, `authenticatedAgentId` 
 previews), and the MCP protocol envelope of newer protocol versions. Airlock's own use of `_meta` is unaffected: session ids
 (`dev.airlock/session`) and progress while a call waits for approval keep working, but the provider
 no longer receives the agent's progress token or trace context.
+
+### Providers that call back: `approval_receipt`
+
+Some providers call other tools through Airlock to do their work, for example a login service that
+fetches one password. `approval_receipt` lets the approval of the first call carry over to that
+follow-up call:
+
+```yaml
+providers:
+  login:
+    type: http
+    url: http://login:8080/mcp
+    approval_receipt:
+      agent: login # the agent this provider calls back as
+      tools: [vault/get] # the follow-up calls a receipt is good for
+      issued_for: [login] # only approved calls of login/login get one
+```
+
+An approved call hands the provider a random id in `_meta` (`dev.airlock/receipt`). Sent back once on
+a follow-up call, while the first call still runs, it tells the provider of the follow-up tool which
+call was approved (`dev.airlock/approvedCall`).
+
+Such an approval opens more than the call itself. So a tool with a receipt can only be allowed for
+exactly one call; a grant or rule on the tool, the provider or a profile does not cover it and Airlock
+keeps asking. Blocks of every width apply. `GET /admin/policy` marks these tools with `exactOnly`.
+
+`issued_for` names the tools this is meant for, as the provider itself calls them: no `login/`
+prefix, no alias, no pattern. The provider's other tools get no receipt and take grants and rules like
+any tool. Without `issued_for`, it applies to every tool of the provider.
+
+If the provider does not offer one of the names, because of a typo, a rename, or because it is not
+connected, Airlock logs a warning and all tools of the provider need an approval of the exact call.
+Only named tools ever get a receipt.
 
 ### Add an HTTP provider with a bearer token while Airlock is running
 

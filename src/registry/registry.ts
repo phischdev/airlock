@@ -3,7 +3,12 @@ import { ResourceNotFoundError } from '@modelcontextprotocol/server';
 import type { ReadResourceResult, Resource, Tool } from '@modelcontextprotocol/server';
 import type { BackendAdapter } from '../backend/types.js';
 import type { AllowlistEngine, Decision } from '../allowlist/engine.js';
-import type { AgentConfig, ProviderInstructionsConfig, ToolOverride } from '../config/schema.js';
+import type {
+  AgentConfig,
+  ApprovalReceiptConfig,
+  ProviderInstructionsConfig,
+  ToolOverride,
+} from '../config/schema.js';
 import {
   composeToolDescription,
   sanitizeInstructions,
@@ -12,6 +17,7 @@ import {
 import { addAskPolicyGuidance } from './airlock-policy.js';
 import { childLogger } from '../util/logger.js';
 import { tierFromAnnotations, type ToolTier } from '../hitl/grants.js';
+import { notOffered, receiptScope } from '../hitl/receipts.js';
 import { stableStringify } from '../util/stable-json.js';
 import { providerIdForTool } from '../util/tool-name.js';
 import {
@@ -120,12 +126,32 @@ export class ToolRegistry {
     if (generation !== this.refreshGeneration) return;
 
     this.cachedTools = tools;
+    this.warnUnmatchedReceiptTools();
     this.cachedInstructions = instructions;
     this.cachedCatalogSummary = summarizeCatalog(tools);
     log.info(
       { count: tools.length, providersWithInstructions: instructions.size },
       'Tool registry refreshed'
     );
+  }
+
+  private offeredNames(): Set<string> {
+    return new Set(this.cachedTools.map((t) => t.name));
+  }
+
+  /** A name nobody offers keeps the whole provider strict (receiptScope); say so. */
+  private warnUnmatchedReceiptTools(): void {
+    const offered = this.offeredNames();
+    for (const adapter of this.adapters) {
+      const provider = providerIdForAdapter(adapter);
+      if (!provider || !adapter.approvalReceipt) continue;
+      const missing = notOffered(adapter.approvalReceipt, provider, offered);
+      if (missing.length === 0) continue;
+      log.warn(
+        { provider, missing },
+        'approval_receipt.issued_for names tools this provider does not offer now: every tool of it needs an approval of the exact call'
+      );
+    }
   }
 
   /**
@@ -253,6 +279,24 @@ export class ToolRegistry {
     }
 
     throw new Error(`Unknown tool: ${resolvedName}`);
+  }
+
+  /** The provider tool behind a name, and what `approval_receipt` means for it. */
+  receiptTarget(
+    namespacedName: string,
+    agentId: string
+  ): { tool: string; receipt?: ApprovalReceiptConfig; exactOnly: boolean } {
+    const tool = this.resolveToolName(namespacedName, agentId);
+    const adapter = this.adapters.find((a) => {
+      const prefix = getAdapterPrefix(a);
+      return prefix && tool.startsWith(prefix);
+    });
+    const scope = receiptScope(adapter?.approvalReceipt, tool, this.offeredNames());
+    return {
+      tool,
+      ...(scope.receipt ? { receipt: adapter?.approvalReceipt } : {}),
+      exactOnly: scope.exactOnly,
+    };
   }
 
   /**

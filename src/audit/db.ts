@@ -19,6 +19,11 @@ export interface AuditEntry {
   hitl_code?: string;
   /** Correlates every lifecycle row of one tool call (the ctx.callId). */
   request_id?: string;
+  /**
+   * The `request_id` of the approved call whose receipt covers this one (see
+   * hitl/receipts.ts). On the 'dispatched' and the terminal row; a column, so no agent can fake it.
+   */
+  covered_by?: string;
 }
 
 export interface HitlQueueEntry {
@@ -165,6 +170,12 @@ export class AuditDb {
       // Correlates the lifecycle rows (received/dispatched/terminal) of one tool call.
       this.db.exec('ALTER TABLE audit_log ADD COLUMN request_id TEXT');
     }
+    if (!auditCols.has('covered_by')) {
+      this.db.exec('ALTER TABLE audit_log ADD COLUMN covered_by TEXT');
+    }
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_audit_covered_by ON audit_log(covered_by) WHERE covered_by IS NOT NULL'
+    );
     // Safe on both fresh and migrated DBs now that the column is guaranteed to exist.
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_audit_request_id ON audit_log(request_id)');
 
@@ -188,8 +199,8 @@ export class AuditDb {
   private prepareStatements(): void {
     this.stmts = {
       insertAudit: this.db.prepare(`
-        INSERT INTO audit_log (ts, agent_id, tool, args, result, error, duration_ms, hitl_code, request_id)
-        VALUES (@ts, @agent_id, @tool, @args, @result, @error, @duration_ms, @hitl_code, @request_id)
+        INSERT INTO audit_log (ts, agent_id, tool, args, result, error, duration_ms, hitl_code, request_id, covered_by)
+        VALUES (@ts, @agent_id, @tool, @args, @result, @error, @duration_ms, @hitl_code, @request_id, @covered_by)
       `),
       insertHitl: this.db.prepare(`
         INSERT INTO hitl_queue (id, code, agent_id, tool, args, status, created_at, meta)
@@ -285,6 +296,7 @@ export class AuditDb {
       duration_ms: null,
       hitl_code: null,
       request_id: null,
+      covered_by: null,
       ...entry,
     });
   }
@@ -298,6 +310,8 @@ export class AuditDb {
     before?: number;
     /** Only rows of these calls. */
     requestIds?: string[];
+    /** Only rows of calls that one of these calls covers. */
+    coveredBy?: string[];
   }): AuditEntry[] {
     const conditions: string[] = [];
     const params: Record<string, unknown> = {};
@@ -326,9 +340,18 @@ export class AuditDb {
       conditions.push(`request_id IN (${names.join(', ')})`);
     }
 
+    if (filters.coveredBy) {
+      const names = filters.coveredBy.map((id, i) => {
+        params[`cov${i}`] = id;
+        return `@cov${i}`;
+      });
+      conditions.push(`covered_by IN (${names.join(', ')})`);
+    }
+
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     // Paging needs a strict order; several rows can share one ts, never an id.
-    const order = filters.before !== undefined || filters.requestIds ? 'id' : 'ts';
+    const order =
+      filters.before !== undefined || filters.requestIds || filters.coveredBy ? 'id' : 'ts';
     const limit = clampLimit(filters.limit, 100, 10000);
     params.limit = limit;
 

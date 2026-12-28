@@ -6,8 +6,9 @@ import type { ValidateFunction } from 'ajv';
 import type { BackendAdapter } from './types.js';
 import type { ToolCall, ToolResult } from '../types.js';
 import type { ClientPool } from '../pool/pool.js';
-import type { McpServerConfig } from '../config/schema.js';
+import type { ApprovalReceiptConfig, McpServerConfig } from '../config/schema.js';
 import { wrapCommandWithSandbox, type ResolvedSandboxConfig } from '../sandbox/index.js';
+import { APPROVED_CALL_META_KEY, RECEIPT_META_KEY, type ApprovedCall } from '../hitl/receipts.js';
 import { childLogger } from '../util/logger.js';
 import { isRecord } from '../util/is-record.js';
 import { VERSION } from '../version.js';
@@ -27,6 +28,9 @@ const log = childLogger('mcp-adapter');
 
 const DOWNSTREAM_SESSION_ID_META_KEY = 'downstreamSessionId';
 const MCP_REQUEST_META_KEY = 'mcpRequestMeta';
+/** Set by the execute middleware only, see hitl/receipts.ts. */
+export const RECEIPT_ID_META_KEY = 'approvalReceiptId';
+export const APPROVED_CALL_INTERNAL_META_KEY = 'approvedCall';
 const OPERATOR_PREVIEW_META_KEY = 'operatorPreview';
 
 type McpRequestMeta = Record<string, unknown>;
@@ -38,12 +42,19 @@ function nonEmptyString(value: unknown): value is string {
 function mcpRequestMeta(toolCall: ToolCall, forwardMeta: boolean): McpRequestMeta | undefined {
   const meta = toolCall.meta;
   const downstreamSessionId = meta?.[DOWNSTREAM_SESSION_ID_META_KEY];
-  const existing = forwardMeta ? meta?.[MCP_REQUEST_META_KEY] : undefined;
+  // Only Airlock says what was approved, so both keys never pass through.
+  const {
+    [RECEIPT_META_KEY]: _receipt,
+    [APPROVED_CALL_META_KEY]: _approvedCall,
+    ...existing
+  } = forwardMeta && isRecord(meta?.[MCP_REQUEST_META_KEY]) ? meta[MCP_REQUEST_META_KEY] : {};
+  const receiptId = meta?.[RECEIPT_ID_META_KEY] as string | undefined;
+  const approvedCall = meta?.[APPROVED_CALL_INTERNAL_META_KEY] as ApprovedCall | undefined;
   // Operator approval previews run in an isolated ephemeral session and must never be
   // attributed to the requesting agent's durable identity or advance its watermarks.
   if (meta?.[OPERATOR_PREVIEW_META_KEY] === true) {
     if (!nonEmptyString(downstreamSessionId)) return undefined;
-    const base = isRecord(existing) ? { ...existing } : {};
+    const base = { ...existing };
     delete base.authenticatedAgentId;
     return {
       ...base,
@@ -54,9 +65,11 @@ function mcpRequestMeta(toolCall: ToolCall, forwardMeta: boolean): McpRequestMet
   // stamping a durable authenticatedAgentId across sessions and restarts.
   // Both fields are written after caller metadata so clients cannot forge either.
   return {
-    ...(isRecord(existing) ? existing : {}),
+    ...existing,
     agentId: nonEmptyString(downstreamSessionId) ? downstreamSessionId : toolCall.agentId,
     authenticatedAgentId: toolCall.agentId,
+    ...(receiptId ? { [RECEIPT_META_KEY]: receiptId } : {}),
+    ...(approvedCall ? { [APPROVED_CALL_META_KEY]: approvedCall } : {}),
   };
 }
 
@@ -86,6 +99,10 @@ export class McpBackendAdapter implements BackendAdapter {
   /** Whether this provider opted into MCP Apps passthrough (`mcp_apps: true`). */
   get mcpApps(): boolean {
     return this.serverConfig?.mcp_apps === true;
+  }
+
+  get approvalReceipt(): ApprovalReceiptConfig | undefined {
+    return this.serverConfig?.approval_receipt;
   }
 
   async readResource(uri: string): Promise<ReadResourceResult> {
