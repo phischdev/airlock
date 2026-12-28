@@ -161,6 +161,7 @@ describe('call_tool — allowlist enforcement', () => {
       {
         mcpRequestMeta: { progressToken: 'progress-1' },
         downstreamSessionId: 'session-agent-1',
+        callTraceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/),
       },
       expect.any(AbortSignal)
     );
@@ -232,6 +233,7 @@ describe('call_tool — allowlist enforcement', () => {
           {
             agentId: 'resolved-chat-7',
             authenticatedAgentId: 'agent1',
+            traceparent: expect.any(String),
           },
           undefined,
           expect.any(AbortSignal)

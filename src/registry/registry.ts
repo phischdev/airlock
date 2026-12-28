@@ -361,7 +361,12 @@ export class ToolRegistry {
   receiptTarget(
     namespacedName: string,
     agentId: string
-  ): { tool: string; receipt?: ApprovalReceiptConfig; exactOnly: boolean } {
+  ): {
+    tool: string;
+    receipt?: ApprovalReceiptConfig;
+    exactOnly: boolean;
+    callbackAgent?: string;
+  } {
     const tool = this.resolveToolName(namespacedName, agentId);
     const adapter = this.adapters.find((a) => {
       const prefix = getAdapterPrefix(a);
@@ -372,6 +377,7 @@ export class ToolRegistry {
       tool,
       ...(scope.receipt ? { receipt: adapter?.approvalReceipt } : {}),
       exactOnly: scope.exactOnly,
+      ...(adapter?.callbackAgent ? { callbackAgent: adapter.callbackAgent } : {}),
     };
   }
 

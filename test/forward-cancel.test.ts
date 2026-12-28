@@ -30,7 +30,7 @@ describe('abort reaches the upstream MCP call', () => {
     await executeMiddleware()(ctx, async () => {
       throw new Error('unused');
     });
-    expect(registryCall.mock.calls[0]![3]).toEqual({ x: 1 });
+    expect(registryCall.mock.calls[0]![3]).toMatchObject({ x: 1 });
     expect(registryCall.mock.calls[0]![4]).toBe(signal);
   });
 

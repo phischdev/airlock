@@ -6,6 +6,8 @@ export interface BackendAdapter {
   readonly id: string;
   /** Set if this provider gets a receipt with every approved call. */
   readonly approvalReceipt?: ApprovalReceiptConfig;
+  /** The agent this provider calls back as (hitl/chain.ts). */
+  readonly callbackAgent?: string;
   listTools(): Promise<Tool[]>;
   call(toolCall: ToolCall): Promise<ToolResult>;
   stop(): Promise<void>;
