@@ -31,6 +31,7 @@ import {
 import { AIRLOCK_CALL_TOOL_TOOL, AIRLOCK_SEARCH_TOOLS_TOOL } from '../airlock/tools.js';
 import { generateId } from '../util/id.js';
 import { sanitizeToolName } from '../util/tool-name.js';
+import { forgetCall, linkCall } from '../hitl/chain.js';
 import { childLogger } from '../util/logger.js';
 import { VERSION } from '../version.js';
 import { isRecord } from '../util/is-record.js';
@@ -549,6 +550,8 @@ export function createAgentServer(deps: AgentServerDeps): Server {
 
     // Lifecycle audit: the request has entered the pipeline. Emitted BEFORE any middleware so even
     // a call that is denied/parked/hung has a 'received' row; the terminal row shares its request_id.
+    // Link it to the call that caused it, if that is proven (hitl/chain.ts).
+    linkCall(ctx.callId, agentId, requestMeta);
     ctx.deps.auditLogger.log({
       agent_id: ctx.agentId,
       request_id: ctx.callId,
@@ -557,9 +560,14 @@ export function createAgentServer(deps: AgentServerDeps): Server {
       result: 'received',
     });
 
-    const response = await chain(ctx, () => {
-      throw new Error('Middleware chain did not terminate — missing execute middleware');
-    });
+    let response: Awaited<ReturnType<typeof chain>>;
+    try {
+      response = await chain(ctx, () => {
+        throw new Error('Middleware chain did not terminate — missing execute middleware');
+      });
+    } finally {
+      forgetCall(ctx.callId);
+    }
 
     // Pass through downstream MCP response shape (content, structuredContent, isError)
     // if the result looks like a CallToolResult — with its text replaced when a response

@@ -149,6 +149,10 @@
                       "tools"
                     ],
                     "additionalProperties": false
+                  },
+                  "callback_agent": {
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [
@@ -256,6 +260,10 @@
                       "tools"
                     ],
                     "additionalProperties": false
+                  },
+                  "callback_agent": {
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [
@@ -445,6 +453,10 @@
                       "tools"
                     ],
                     "additionalProperties": false
+                  },
+                  "callback_agent": {
+                    "type": "string",
+                    "minLength": 1
                   }
                 },
                 "required": [

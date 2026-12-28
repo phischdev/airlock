@@ -186,9 +186,16 @@ describe('approval receipts', () => {
       [RECEIPT_META_KEY]: 'made-up',
       [APPROVED_CALL_META_KEY]: { agent: 'agent-a', tool: 'login/login', args: ARGS },
       other: 1,
+      traceparent: `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`,
     };
     await get(forged);
-    expect(atVault[0]).toEqual({ other: 1, agentId: 'login', authenticatedAgentId: 'login' });
+    expect(atVault[0].traceparent).not.toBe(forged.traceparent); // Airlock sets it
+    expect(atVault[0]).toEqual({
+      other: 1,
+      agentId: 'login',
+      authenticatedAgentId: 'login',
+      traceparent: expect.stringMatching(/^00-/), // Call chains
+    });
     const seen = vi.fn();
     duringLogin = async (meta) => seen(meta);
     await login('allow', { meta: forged });

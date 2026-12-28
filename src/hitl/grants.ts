@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import type { ApprovalGrantEntry } from '../audit/db.js';
 import { generateId } from '../util/id.js';
+import type { CallChain } from './chain.js';
 import { stableStringify } from '../util/stable-json.js';
 import { childLogger } from '../util/logger.js';
 import {
@@ -96,6 +97,11 @@ export interface ApprovalSubject {
    * header or `?session=`). Claimed by the agent, shown to the approver, never used for matching.
    */
   sessionLabel?: string;
+  /**
+   * The call chain this call is part of (hitl/chain.ts). Shown to the approver, never
+   * used for matching: the call is decided with its own agent's rights.
+   */
+  chain?: CallChain;
   /**
    * True when something other than the allowlist demanded approval (a detector, command policy,
    * exec policy). Broad grants never cover escalated calls; only an exact `call` grant does,

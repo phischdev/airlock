@@ -10,6 +10,7 @@ import {
   type UploadFingerprintBinding,
 } from '../../uploads/resolve.js';
 import { providerIdForTool } from '../../util/tool-name.js';
+import { chainOf } from '../../hitl/chain.js';
 
 const MAX_ESCALATION_REASON_LENGTH = 240;
 
@@ -56,6 +57,7 @@ export function approvalSubjectFor(ctx: ToolCallContext): ApprovalSubject {
     uploadBindings && uploadBindings.length > 0
       ? fingerprintCallWithUploads(ctx.toolName, ctx.args, uploadBindings)
       : fingerprintCall(ctx.toolName, ctx.args);
+  const chain = chainOf(ctx.callId);
   const detectorEscalated = Boolean(
     ctx.meta.detectorEscalated === true && uploadBindings && uploadBindings.length > 0
   );
@@ -72,6 +74,8 @@ export function approvalSubjectFor(ctx: ToolCallContext): ApprovalSubject {
       ? { exactOnly: true }
       : {}),
     ...(detectorEscalated ? { detectorEscalated: true } : {}),
+    // Shown only, never matched (hitl/chain.ts).
+    ...(chain ? { chain } : {}),
   };
 }
 

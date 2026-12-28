@@ -124,6 +124,10 @@ export type ApprovalReceiptConfig = z.infer<typeof ApprovalReceiptConfig>;
 
 const ApprovalReceiptFields = {
   approval_receipt: ApprovalReceiptConfig.optional(),
+  // The agent this provider calls back through Airlock as. Its calls that carry the
+  // traceparent of a running call here are linked to it in the audit log (hitl/chain.ts). Defaults
+  // to approval_receipt.agent.
+  callback_agent: z.string().min(1).optional(),
 };
 
 /**

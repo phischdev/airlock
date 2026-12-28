@@ -24,6 +24,10 @@ export interface AuditEntry {
    * hitl/receipts.ts). On the 'dispatched' and the terminal row; a column, so no agent can fake it.
    */
   covered_by?: string;
+  /** The `request_id` of the call that caused this one (hitl/chain.ts), checked. */
+  caused_by?: string;
+  /** One id for a whole chain of calls, also on its first call. */
+  trace_id?: string;
 }
 
 export interface HitlQueueEntry {
@@ -173,6 +177,18 @@ export class AuditDb {
     if (!auditCols.has('covered_by')) {
       this.db.exec('ALTER TABLE audit_log ADD COLUMN covered_by TEXT');
     }
+    if (!auditCols.has('caused_by')) {
+      this.db.exec('ALTER TABLE audit_log ADD COLUMN caused_by TEXT');
+    }
+    if (!auditCols.has('trace_id')) {
+      this.db.exec('ALTER TABLE audit_log ADD COLUMN trace_id TEXT');
+    }
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_audit_caused_by ON audit_log(caused_by) WHERE caused_by IS NOT NULL'
+    );
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_audit_trace_id ON audit_log(trace_id) WHERE trace_id IS NOT NULL'
+    );
     this.db.exec(
       'CREATE INDEX IF NOT EXISTS idx_audit_covered_by ON audit_log(covered_by) WHERE covered_by IS NOT NULL'
     );
@@ -199,8 +215,8 @@ export class AuditDb {
   private prepareStatements(): void {
     this.stmts = {
       insertAudit: this.db.prepare(`
-        INSERT INTO audit_log (ts, agent_id, tool, args, result, error, duration_ms, hitl_code, request_id, covered_by)
-        VALUES (@ts, @agent_id, @tool, @args, @result, @error, @duration_ms, @hitl_code, @request_id, @covered_by)
+        INSERT INTO audit_log (ts, agent_id, tool, args, result, error, duration_ms, hitl_code, request_id, covered_by, caused_by, trace_id)
+        VALUES (@ts, @agent_id, @tool, @args, @result, @error, @duration_ms, @hitl_code, @request_id, @covered_by, @caused_by, @trace_id)
       `),
       insertHitl: this.db.prepare(`
         INSERT INTO hitl_queue (id, code, agent_id, tool, args, status, created_at, meta)
@@ -297,6 +313,8 @@ export class AuditDb {
       hitl_code: null,
       request_id: null,
       covered_by: null,
+      caused_by: null,
+      trace_id: null,
       ...entry,
     });
   }
@@ -312,6 +330,10 @@ export class AuditDb {
     requestIds?: string[];
     /** Only rows of calls that one of these calls covers. */
     coveredBy?: string[];
+    /** Only rows of calls these calls caused (hitl/chain.ts). */
+    causedBy?: string[];
+    /** Only rows of these chains. */
+    traceIds?: string[];
   }): AuditEntry[] {
     const conditions: string[] = [];
     const params: Record<string, unknown> = {};
@@ -347,11 +369,28 @@ export class AuditDb {
       });
       conditions.push(`covered_by IN (${names.join(', ')})`);
     }
+    for (const [list, column] of [
+      [filters.causedBy, 'caused_by'],
+      [filters.traceIds, 'trace_id'],
+    ] as const) {
+      if (!list) continue;
+      const names = list.map((id, i) => {
+        params[`${column}${i}`] = id;
+        return `@${column}${i}`;
+      });
+      conditions.push(`${column} IN (${names.join(', ')})`);
+    }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     // Paging needs a strict order; several rows can share one ts, never an id.
     const order =
-      filters.before !== undefined || filters.requestIds || filters.coveredBy ? 'id' : 'ts';
+      filters.before !== undefined ||
+      filters.requestIds ||
+      filters.coveredBy ||
+      filters.causedBy ||
+      filters.traceIds
+        ? 'id'
+        : 'ts';
     const limit = clampLimit(filters.limit, 100, 10000);
     params.limit = limit;
 

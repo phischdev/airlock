@@ -5,10 +5,22 @@ import { checkRequestSecurity, type RequestSecurityOptions } from '../security/r
 const MAX_REQUEST_IDS = 200;
 
 /** `?before=<id>` (keyset paging) and `?request_id=<id>[,<id>…]` (rows of these calls), and the same with `covered_by`. */
-export function parsePage(
-  query: Record<string, unknown>
-): { before?: number; requestIds?: string[]; coveredBy?: string[] } | { error: string } {
-  const out: { before?: number; requestIds?: string[]; coveredBy?: string[] } = {};
+export function parsePage(query: Record<string, unknown>):
+  | {
+      before?: number;
+      requestIds?: string[];
+      coveredBy?: string[];
+      causedBy?: string[];
+      traceIds?: string[];
+    }
+  | { error: string } {
+  const out: {
+    before?: number;
+    requestIds?: string[];
+    coveredBy?: string[];
+    causedBy?: string[];
+    traceIds?: string[];
+  } = {};
   if (query.before !== undefined) {
     const before =
       typeof query.before === 'string' && /^\d+$/.test(query.before) ? +query.before : 0;
@@ -20,6 +32,9 @@ export function parsePage(
   for (const [param, key] of [
     ['request_id', 'requestIds'],
     ['covered_by', 'coveredBy'],
+    // Call chains (hitl/chain.ts)
+    ['caused_by', 'causedBy'],
+    ['trace_id', 'traceIds'],
   ] as const) {
     const value = query[param];
     if (value === undefined) continue;

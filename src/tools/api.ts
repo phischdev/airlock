@@ -7,6 +7,7 @@ import { isAppOnlyTool } from '../mcp-apps/ui.js';
 import { generateId } from '../util/id.js';
 import { childLogger } from '../util/logger.js';
 import { sanitizeToolName } from '../util/tool-name.js';
+import { forgetCall, linkCall } from '../hitl/chain.js';
 import {
   checkAgentBearerAuth,
   checkBearerAuth,
@@ -206,6 +207,8 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts): 
     };
 
     // Lifecycle audit: request entered the pipeline (see agent-server for the rationale).
+    // A REST call carries no _meta, so it starts a chain of its own (hitl/chain.ts).
+    linkCall(ctx.callId, agentId, undefined);
     ctx.deps.auditLogger.log({
       agent_id: ctx.agentId,
       request_id: ctx.callId,
@@ -245,6 +248,7 @@ export async function toolsApiPlugin(app: FastifyInstance, opts: ToolsApiOpts): 
         metadata: { duration_ms },
       });
     } finally {
+      forgetCall(ctx.callId);
       shutdownAc.signal.removeEventListener('abort', abort);
       request.raw.off('aborted', abort);
       reply.raw.off('close', abort);
