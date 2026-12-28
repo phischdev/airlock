@@ -22,6 +22,7 @@ import {
   type WhatNode,
 } from './rules.js';
 import { childLogger } from '../util/logger.js';
+import type { CallChain, ChainStep } from './chain.js';
 
 const log = childLogger('hitl-engine');
 
@@ -465,6 +466,8 @@ export class HitlEngine implements ApprovalApi {
           ? { tier: r.subject.tier, provider: r.subject.provider, escalated: r.subject.escalated }
           : {}),
         ...(r.subject?.sessionLabel ? { session: r.subject.sessionLabel } : {}),
+        // Who caused this call, so it can be shown without another lookup.
+        ...chainFields(r.subject?.chain),
         // No allow broader than this call, see ApprovalSubject.
         ...(r.subject?.exactOnly ? { exactOnly: true } : {}),
         // What a session node of a rule has to name.
@@ -1075,6 +1078,7 @@ export class HitlEngine implements ApprovalApi {
           }
         : {}),
       ...(req.subject?.sessionLabel ? { session: req.subject.sessionLabel } : {}),
+      ...chainFields(req.subject?.chain),
       ...(req.escalationReason ? { escalationReason: req.escalationReason } : {}),
       ...(req.plan ? { plan: req.plan } : {}),
       ...(grantOptions.length > 0 ? { grantOptions } : {}),
@@ -1214,4 +1218,21 @@ function readContext(args: Record<string, unknown>): AirlockCallContext | undefi
 function stripStoredContext(args: Record<string, unknown>): Record<string, unknown> {
   const { _airlock: _ignored, ...cleanArgs } = args;
   return cleanArgs;
+}
+
+/**
+ * A request's chain for approval UIs (hitl/chain.ts): `trace_id`, and for a follow-up
+ * call `caused_by` (the causing call's request_id) and `caused_by_path` (the calls before it, the
+ * first one first, each `{ agent, tool }`). Display only; nothing is decided by it.
+ */
+function chainFields(chain: CallChain | undefined): {
+  trace_id?: string;
+  caused_by?: string;
+  caused_by_path?: ChainStep[];
+} {
+  if (!chain) return {};
+  return {
+    trace_id: chain.trace_id,
+    ...(chain.caused_by ? { caused_by: chain.caused_by, caused_by_path: chain.path } : {}),
+  };
 }

@@ -3,6 +3,7 @@ import { redactFields } from './redactor.js';
 import type { ApprovalGrantEntry, AuditEntry, HitlQueueEntry, MobileDeviceEntry } from './db.js';
 import type { AuditConfig } from '../config/schema.js';
 import { AIRLOCK_CALL_TOOL_TOOL, AIRLOCK_REQUEST_APPROVAL_TOOL } from '../airlock/tools.js';
+import { chainColumns } from '../hitl/chain.js';
 import { sanitizeToolName } from '../util/tool-name.js';
 
 type AgentAliasMap = Record<string, { tool_overrides?: Record<string, { alias_of?: string }> }>;
@@ -90,7 +91,13 @@ export class AuditLogger {
     } catch {
       // not valid JSON, store as-is
     }
-    this.db.insertAudit({ ...entry, args, ts: new Date().toISOString() });
+    // Every row of a call carries its chain, from 'received' on (hitl/chain.ts).
+    this.db.insertAudit({
+      ...chainColumns(entry.request_id),
+      ...entry,
+      args,
+      ts: new Date().toISOString(),
+    });
   }
 
   redactArgs(

@@ -2,7 +2,12 @@ import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { Middleware, ToolCallContext, ToolCallResponse } from '../types.js';
 import { serializeAuditArgs } from '../audit-args.js';
 import { resultText } from '../response.js';
-import { APPROVED_CALL_INTERNAL_META_KEY, RECEIPT_ID_META_KEY } from '../../backend/mcp-adapter.js';
+import {
+  APPROVED_CALL_INTERNAL_META_KEY,
+  RECEIPT_ID_META_KEY,
+  TRACEPARENT_INTERNAL_META_KEY,
+} from '../../backend/mcp-adapter.js';
+import { dispatchCall } from '../../hitl/chain.js';
 import { RECEIPT_META_KEY, issueReceipt, redeemReceipt } from '../../hitl/receipts.js';
 import { isRecord } from '../../util/is-record.js';
 import { resolveLimits } from '../../transport/session-limiter.js';
@@ -116,6 +121,13 @@ export function executeMiddleware(): Middleware {
     executing.set(ctx.agentId, inFlight + 1);
     markDispatched(ctx);
     const receipts = handleReceipts(ctx);
+    // The traceparent this provider gets, so its calls back can be linked to this one.
+    const dispatch = dispatchCall(
+      ctx.callId,
+      { agent: ctx.agentId, tool: ctx.toolName },
+      ctx.deps.registry.receiptTarget?.(ctx.toolName, ctx.agentId)?.callbackAgent,
+      ctx.signal
+    );
 
     // Last checkpoint before handing off to the downstream. If the downstream hangs, THIS is the
     // final row for the request_id — a 'dispatched' with no matching terminal row means the call is
@@ -135,7 +147,11 @@ export function executeMiddleware(): Middleware {
           ctx.toolName,
           ctx.args,
           ctx.agentId,
-          { ...ctx.meta, ...receipts.meta },
+          {
+            ...ctx.meta,
+            ...receipts.meta,
+            [TRACEPARENT_INTERNAL_META_KEY]: dispatch.traceparent,
+          },
           ctx.signal
         ),
         limits.callExecutionTimeoutMs,
@@ -180,6 +196,7 @@ export function executeMiddleware(): Middleware {
       throw new ProtocolError(ProtocolErrorCode.InternalError, error);
     } finally {
       receipts.close();
+      dispatch.end();
       const n = (executing.get(ctx.agentId) ?? 1) - 1;
       if (n <= 0) executing.delete(ctx.agentId);
       else executing.set(ctx.agentId, n);

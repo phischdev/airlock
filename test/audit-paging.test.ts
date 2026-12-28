@@ -126,6 +126,7 @@ describe('audit paging', () => {
     expect(Object.keys(res.body[0]).sort()).toEqual([
       'agent_id',
       'args',
+      'caused_by', // Call chains
       'covered_by',
       'duration_ms',
       'error',
@@ -134,6 +135,7 @@ describe('audit paging', () => {
       'request_id',
       'result',
       'tool',
+      'trace_id',
       'ts',
     ]);
     expect(await get('?limit=2')).toMatchObject({ status: 200 });

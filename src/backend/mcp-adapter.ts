@@ -9,6 +9,7 @@ import type { ClientPool } from '../pool/pool.js';
 import type { ApprovalReceiptConfig, McpServerConfig } from '../config/schema.js';
 import { wrapCommandWithSandbox, type ResolvedSandboxConfig } from '../sandbox/index.js';
 import { APPROVED_CALL_META_KEY, RECEIPT_META_KEY, type ApprovedCall } from '../hitl/receipts.js';
+import { TRACEPARENT_META_KEY } from '../hitl/chain.js';
 import { childLogger } from '../util/logger.js';
 import { isRecord } from '../util/is-record.js';
 import { VERSION } from '../version.js';
@@ -31,6 +32,8 @@ const MCP_REQUEST_META_KEY = 'mcpRequestMeta';
 /** Set by the execute middleware only, see hitl/receipts.ts. */
 export const RECEIPT_ID_META_KEY = 'approvalReceiptId';
 export const APPROVED_CALL_INTERNAL_META_KEY = 'approvedCall';
+/** Set by the execute middleware only, see hitl/chain.ts. */
+export const TRACEPARENT_INTERNAL_META_KEY = 'callTraceparent';
 const OPERATOR_PREVIEW_META_KEY = 'operatorPreview';
 
 type McpRequestMeta = Record<string, unknown>;
@@ -46,10 +49,13 @@ function mcpRequestMeta(toolCall: ToolCall, forwardMeta: boolean): McpRequestMet
   const {
     [RECEIPT_META_KEY]: _receipt,
     [APPROVED_CALL_META_KEY]: _approvedCall,
+    // An agent never sets the traceparent a provider sees; Airlock does.
+    [TRACEPARENT_META_KEY]: _traceparent,
     ...existing
   } = forwardMeta && isRecord(meta?.[MCP_REQUEST_META_KEY]) ? meta[MCP_REQUEST_META_KEY] : {};
   const receiptId = meta?.[RECEIPT_ID_META_KEY] as string | undefined;
   const approvedCall = meta?.[APPROVED_CALL_INTERNAL_META_KEY] as ApprovedCall | undefined;
+  const traceparent = meta?.[TRACEPARENT_INTERNAL_META_KEY] as string | undefined;
   // Operator approval previews run in an isolated ephemeral session and must never be
   // attributed to the requesting agent's durable identity or advance its watermarks.
   if (meta?.[OPERATOR_PREVIEW_META_KEY] === true) {
@@ -70,6 +76,7 @@ function mcpRequestMeta(toolCall: ToolCall, forwardMeta: boolean): McpRequestMet
     authenticatedAgentId: toolCall.agentId,
     ...(receiptId ? { [RECEIPT_META_KEY]: receiptId } : {}),
     ...(approvedCall ? { [APPROVED_CALL_META_KEY]: approvedCall } : {}),
+    ...(traceparent ? { [TRACEPARENT_META_KEY]: traceparent } : {}),
   };
 }
 
@@ -103,6 +110,10 @@ export class McpBackendAdapter implements BackendAdapter {
 
   get approvalReceipt(): ApprovalReceiptConfig | undefined {
     return this.serverConfig?.approval_receipt;
+  }
+
+  get callbackAgent(): string | undefined {
+    return this.serverConfig?.callback_agent ?? this.serverConfig?.approval_receipt?.agent;
   }
 
   async readResource(uri: string): Promise<ReadResourceResult> {

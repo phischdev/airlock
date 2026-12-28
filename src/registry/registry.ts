@@ -340,13 +340,17 @@ export class ToolRegistry {
   receiptTarget(
     namespacedName: string,
     agentId: string
-  ): { tool: string; receipt?: ApprovalReceiptConfig } {
+  ): { tool: string; receipt?: ApprovalReceiptConfig; callbackAgent?: string } {
     const tool = this.resolveToolName(namespacedName, agentId);
     const adapter = this.adapters.find((a) => {
       const prefix = getAdapterPrefix(a);
       return prefix && tool.startsWith(prefix);
     });
-    return { tool, ...(adapter?.approvalReceipt ? { receipt: adapter.approvalReceipt } : {}) };
+    return {
+      tool,
+      ...(adapter?.approvalReceipt ? { receipt: adapter.approvalReceipt } : {}),
+      ...(adapter?.callbackAgent ? { callbackAgent: adapter.callbackAgent } : {}),
+    };
   }
 
   /**
