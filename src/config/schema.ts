@@ -1,6 +1,7 @@
 import { homedir } from 'os';
 import { isAbsolute } from 'path';
 import { z } from 'zod';
+import { NodeName, ToolGroupsConfig } from '../tool-groups/schema.js';
 
 // Env var substitution helper
 let resolveEnvVars = true;
@@ -874,6 +875,9 @@ export const AgentConfig = z
     // Groups an approval rule can name instead of single agents. Membership is only
     // what is listed here; an agent's name never puts it in a group.
     groups: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]*$/)).optional(),
+    // Tool groups this agent gets whole (see src/tool-groups). Its allow, ask and deny
+    // then name nodes (service, service:level, or one tool), never patterns.
+    services: z.array(NodeName).optional(),
     // Opt out of the top-level `default_profile` (which every agent otherwise inherits).
     // Set false for a locked-down agent that must get nothing implicitly. No effect when
     // `default_profile` is unset.
@@ -1414,6 +1418,8 @@ export const GatewayConfig = z
     value_sets: z.record(z.string(), ValueSetConfig).prefault({}),
     arg_dimensions: z.record(z.string(), ArgDimensionConfig).prefault({}),
     profiles: z.record(z.string(), ProfileConfig).prefault({}),
+    // Services sorted into levels, for agents with `services`.
+    tool_groups: ToolGroupsConfig.optional(),
     // Optional profile that every agent inherits at lowest precedence, for DRY low-risk grants
     // (e.g. self-inspection tools). Injected at the front of each agent's `extends`, so an agent
     // can still override it (deny > ask > allow), and opt out entirely via `inherit_default: false`.
@@ -1465,6 +1471,8 @@ function applyDefaultProfileToAgent(
 ): AgentConfig {
   if (
     !defaultProfile ||
+    // An agent with services takes no profiles, not even the default one.
+    agent.services !== undefined ||
     !agent.inherit_default ||
     !profiles[defaultProfile] ||
     agent.extends.includes(defaultProfile)

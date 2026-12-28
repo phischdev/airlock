@@ -26,6 +26,8 @@ import {
   AIRLOCK_UPLOAD_TOOLS,
 } from '../airlock/tools.js';
 import { childLogger } from '../util/logger.js';
+import { parseNode } from '../tool-groups/tree.js';
+import { validateToolGroups } from '../tool-groups/validate.js';
 import type { z } from 'zod';
 
 const log = childLogger('config');
@@ -573,7 +575,10 @@ export function validateConfig(config: Config): ConfigDiagnostic[] {
     }
 
     // Collect all referenced tool namespaces from allow/ask/deny
-    const allPatterns = [...agent.allow, ...agent.ask, ...agent.deny];
+    // Tool-group nodes (`tv`, `tv:read`) are checked in validateToolGroups.
+    const allPatterns = [...agent.allow, ...agent.ask, ...agent.deny].filter(
+      (pattern) => agent.services === undefined || !parseNode(pattern)
+    );
     const referencedNamespaces = new Set<string>();
     const toolOverrideNamespaces = new Set(
       Object.keys(agent.tool_overrides)
@@ -692,6 +697,7 @@ export function validateConfig(config: Config): ConfigDiagnostic[] {
     // Check empty agent
     const hasEvents = (agent.events?.allow.length ?? 0) > 0 || (agent.events?.ask.length ?? 0) > 0;
     if (
+      agent.services === undefined && // Tool groups ask by default
       agent.extends.length === 0 &&
       agent.allow.length === 0 &&
       agent.ask.length === 0 &&
@@ -798,6 +804,9 @@ export function validateConfig(config: Config): ConfigDiagnostic[] {
       }
     }
   }
+
+  // Tool groups and the agents that use them.
+  diagnostics.push(...validateToolGroups(config.tool_groups, config.agents));
 
   return diagnostics;
 }
