@@ -13,7 +13,7 @@ import {
   buildInProcessMiddlewareChain,
   buildMiddlewareChain,
 } from '../middleware/chain-builder.js';
-import { markDispatched } from '../middleware/core/execute.js';
+import { markDispatched, wasDispatched } from '../middleware/core/execute.js';
 import { deliveredResult } from '../middleware/response.js';
 import type { EventService } from '../events/service.js';
 import {
@@ -35,6 +35,7 @@ import { forgetCall, linkCall } from '../hitl/chain.js';
 import { childLogger } from '../util/logger.js';
 import { VERSION } from '../version.js';
 import { isRecord } from '../util/is-record.js';
+import type { LegacyCancellations } from './legacy-cancel.js';
 import {
   hostSupportsUi,
   isAppOnlyTool,
@@ -90,6 +91,11 @@ export interface AgentServerDeps {
    * Overrides `agentConfig.tool_catalog?.mode` without ever widening permissions.
    */
   toolCatalogMode?: ToolCatalogMode;
+  /**
+   * Set where each request gets its own server: the open calls of all of them, and the session this
+   * request names, so a `notifications/cancelled` from a 2025-era client finds the call it means.
+   */
+  legacyCancel?: { calls: LegacyCancellations; session: string | undefined };
 }
 
 /** Per-request `_meta` key an agent can set to identify its session to Airlock. */
@@ -253,6 +259,14 @@ export function createAgentServer(deps: AgentServerDeps): Server {
       throw err;
     }
   });
+
+  const legacyCancel = deps.era === 'legacy' ? deps.legacyCancel : undefined;
+  if (legacyCancel) {
+    server.setNotificationHandler('notifications/cancelled', ({ params: { requestId } }) => {
+      if (requestId === undefined) return;
+      legacyCancel.calls.cancel({ agentId, session: legacyCancel.session }, requestId);
+    });
+  }
 
   server.setRequestHandler('tools/call', async (request, reqCtx) => {
     let sanitizedName = request.params.name;
@@ -520,6 +534,7 @@ export function createAgentServer(deps: AgentServerDeps): Server {
     const args = rawArgs;
     const chain = staticChain ?? buildMiddlewareChain(agentConfig);
 
+    const cancelled = legacyCancel ? new AbortController() : undefined;
     const ctx: ToolCallContext = {
       callId: generateId(),
       agentId,
@@ -544,7 +559,7 @@ export function createAgentServer(deps: AgentServerDeps): Server {
         uploadStore: deps.uploadStore,
       },
       startedAt: Date.now(),
-      signal: anySignal(deps.signal, reqCtx.mcpReq.signal),
+      signal: anySignal(deps.signal, reqCtx.mcpReq.signal, cancelled?.signal),
       ...progressSender(requestMeta, reqCtx.mcpReq.notify),
     };
 
@@ -560,12 +575,23 @@ export function createAgentServer(deps: AgentServerDeps): Server {
       result: 'received',
     });
 
+    const untrack =
+      cancelled &&
+      legacyCancel?.calls.track({
+        agentId,
+        session: legacyCancel.session,
+        requestId: reqCtx.mcpReq.id,
+        wasDispatched: () => wasDispatched(ctx),
+        abort: () => cancelled.abort(),
+      });
+
     let response: Awaited<ReturnType<typeof chain>>;
     try {
       response = await chain(ctx, () => {
         throw new Error('Middleware chain did not terminate — missing execute middleware');
       });
     } finally {
+      untrack?.();
       forgetCall(ctx.callId);
     }
 
